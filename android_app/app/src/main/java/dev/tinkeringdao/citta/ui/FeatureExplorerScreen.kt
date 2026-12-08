@@ -59,9 +59,9 @@ private val CAPABILITIES = listOf(
         defaultSample = "",
     ),
     ExplorerCapability(
-        id = "phone_mic",
-        title = "Phone microphone mode",
-        subtitle = "Use Citta end-to-end without a wearable",
+        id = "voiceprint_id",
+        title = "Voiceprint speaker ID",
+        subtitle = "Isolate your voice and suppress background media",
         defaultSample = "",
     ),
     ExplorerCapability(

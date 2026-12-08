@@ -27,11 +27,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
-enum class CaptureSourceMode(val label: String) {
-    OMI_PENDANT("Omi CV1 BLE"),
-    PHONE_MIC("Phone Mic"),
-}
-
 enum class MainTab(val label: String) {
     MIND("Mind"),
     TASKS("Tasks"),
@@ -62,15 +57,16 @@ data class CittaUiState(
     val tailscaleUrl: String = "",
     val ownerName: String = "Owner",
     val nodeName: String = "Citta Node",
-    val captureSource: CaptureSourceMode = CaptureSourceMode.PHONE_MIC,
-    val isCapturing: Boolean = false,
+    val omiConnected: Boolean = false,
+    val omiSyncing: Boolean = false,
     val pendantBattery: Int? = null,
     val pendantCharging: Boolean = false,
 
-    // Modular Model & Memory State
-    val selectedPresetId: String = "multilingual-cpu",
+    // Modular Model & Memory State (user-choosable per stage)
     val selectedAsrId: String = "parakeet-tdt-0.6b-v3-int8",
+    val indicAsrEnabled: Boolean = false,
     val selectedIndicLang: String = "ml",
+    val translationEnabled: Boolean = false,
     val selectedLlmMode: String = "local", // local | byok
     val selectedLlmModelId: String = "gemma-4-e2b-q4",
     val byokBaseUrl: String = "",
@@ -82,7 +78,6 @@ data class CittaUiState(
     val qdrantUrl: String = "",
     val webhookEnabled: Boolean = false,
     val webhookUrl: String = "",
-    val presets: List<HardwarePresetDto> = DEFAULT_PRESETS,
     val catalogModels: List<CatalogModelDto> = DEFAULT_MODELS,
 
     // Live Data
@@ -265,18 +260,22 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(ownerName = ownerName, nodeName = nodeName) }
     }
 
-    fun selectPreset(presetId: String) {
-        val preset = _state.value.presets.firstOrNull { it.id == presetId }
-        _state.update {
-            it.copy(
-                selectedPresetId = presetId,
-                selectedLlmMode = preset?.llm_mode ?: it.selectedLlmMode,
-            )
-        }
+    fun selectAsrModel(modelId: String) {
+        _state.update { it.copy(selectedAsrId = modelId) }
     }
 
-    fun selectIndicLang(code: String) {
-        _state.update { it.copy(selectedIndicLang = code) }
+    fun selectLlmModel(modelId: String) {
+        _state.update { it.copy(selectedLlmMode = "local", selectedLlmModelId = modelId) }
+    }
+
+    fun setIndicOptions(enabled: Boolean, langCode: String, translationEnabled: Boolean) {
+        _state.update {
+            it.copy(
+                indicAsrEnabled = enabled,
+                selectedIndicLang = langCode,
+                translationEnabled = translationEnabled,
+            )
+        }
     }
 
     fun updateByokConfig(mode: String, baseUrl: String, model: String, apiKey: String) {
@@ -328,9 +327,10 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                     put("owner_name", cur.ownerName.ifBlank { "Owner" })
                     put("node_name", cur.nodeName.ifBlank { "Citta Node" })
                     if (markSetupDone) put("setup_completed", true)
-                    put("hardware_preset", cur.selectedPresetId)
                     put("asr_model_id", cur.selectedAsrId)
-                    put("indic_language", cur.selectedIndicLang)
+                    put("indic_asr_model_id", if (cur.indicAsrEnabled) "indicconformer-600m-rnnt" else "")
+                    put("indic_language", if (cur.indicAsrEnabled) cur.selectedIndicLang else "")
+                    put("translation_model_id", if (cur.translationEnabled) "indictrans2-200m-int8" else "")
                     put("llm_mode", cur.selectedLlmMode)
                     put("llm_model_id", cur.selectedLlmModelId)
                     if (cur.selectedLlmMode == "byok") {
@@ -410,9 +410,6 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                 val waiting = woObj["waiting_on"]?.jsonArray?.map {
                     json.decodeFromJsonElement(WaitingOnDto.serializer(), it)
                 }.orEmpty()
-                val presets = catObj["presets"]?.jsonArray?.map {
-                    json.decodeFromJsonElement(HardwarePresetDto.serializer(), it)
-                } ?: cur.presets
                 val models = catObj["models"]?.jsonArray?.map {
                     json.decodeFromJsonElement(CatalogModelDto.serializer(), it)
                 } ?: cur.catalogModels
@@ -430,7 +427,6 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                         episodes = episodes,
                         todos = todos,
                         waitingOn = waiting,
-                        presets = presets,
                         catalogModels = models,
                     )
                 }
@@ -447,12 +443,18 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setCaptureSource(mode: CaptureSourceMode) {
-        _state.update { it.copy(captureSource = mode) }
+    fun toggleOmiConnection() {
+        _state.update { cur ->
+            val next = !cur.omiConnected
+            cur.copy(
+                omiConnected = next,
+                bannerMessage = if (next) "Scanning for Omi CV1 BLE pendant..." else "Omi BLE capture paused.",
+            )
+        }
     }
 
-    fun toggleCapture() {
-        _state.update { it.copy(isCapturing = !it.isCapturing) }
+    fun triggerOmiSdSync() {
+        _state.update { it.copy(bannerMessage = if (it.isPaired) "SD ring catch-up requested from Omi CV1." else "Pair a Citta Node first to sync Omi SD recordings.") }
     }
 
     fun askCitta(question: String) {
@@ -518,7 +520,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
 
         val token = prefs.readDeviceToken()
         val cur = _state.value
-        if (!token.isNullOrBlank() && cur.isConnected && featureId != "phone_mic") {
+        if (!token.isNullOrBlank() && cur.isConnected && featureId != "voiceprint_id") {
             viewModelScope.launch {
                 try {
                     val (_, obj) = repo.postJson(
@@ -620,7 +622,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun featureTitle(id: String): String = when (id) {
         "ble_custody" -> "Omi CV1 BLE & 3-Tier SD Custody"
-        "phone_mic" -> "Phone-Mic Capture Mode"
+        "voiceprint_id" -> "Voiceprint Speaker ID"
         "wake_command" -> "Voice Wake Commands"
         "ask_recall" -> "Ask Citta Hybrid Recall"
         "action_items" -> "Grounded Todos & Waiting-On"
@@ -680,14 +682,14 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                 ),
                 isLiveNode = false,
             )
-            "phone_mic" -> ExplorerSandboxResult(
+            "voiceprint_id" -> ExplorerSandboxResult(
                 featureId = id,
                 title = featureTitle(id),
-                summary = "No Omi pendant yet? Switch Capture Source to Phone Mic on the Mind tab to stream 16 kHz audio straight to your Citta Node.",
+                summary = "Local CAM++ voiceprint embeddings distinguish your voice from other speakers and block background media from creating false todos.",
                 details = listOf(
-                    "Same transcription, speaker ID, wake commands, and memory extraction pipeline",
-                    "Authenticated over Bearer WebSocket (/v1/audio/stream) with 64 KB frame caps",
-                    "Ideal for evaluating Citta immediately or while your pendant charges",
+                    "Owner speech attributed directly to $ownerName",
+                    "Other speakers tracked cleanly for Waiting-On follow-ups",
+                    "TV, podcasts, and background media labeled Listening (0 false todos)",
                 ),
                 isLiveNode = false,
             )

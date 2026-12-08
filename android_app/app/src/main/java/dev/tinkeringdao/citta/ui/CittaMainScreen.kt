@@ -152,11 +152,11 @@ private fun MindTab(state: CittaUiState, vm: CittaViewModel) {
     var query by remember { mutableStateOf(state.askQuery) }
 
     CittaSection(
-        title = "Capture",
+        title = "Omi pendant",
         trailing = {
             Text(
-                text = if (state.isCapturing) "Recording" else "Standby",
-                color = if (state.isCapturing) palette.accent else palette.inkMuted,
+                text = if (state.omiConnected) "Streaming BLE" else "Standby",
+                color = if (state.omiConnected) palette.success else palette.inkMuted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
             )
@@ -164,20 +164,29 @@ private fun MindTab(state: CittaUiState, vm: CittaViewModel) {
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            CittaSegmentedControl(
-                options = CaptureSourceMode.entries,
-                selected = state.captureSource,
-                labelOf = { it.label },
-                onSelect = { vm.setCaptureSource(it) },
+            Text(
+                text = "Live BLE Opus stream with Gen-3 SD card catch-up when away from your phone.",
+                color = palette.inkSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
             )
-            CittaPrimaryButton(
-                text = if (state.isCapturing) "Stop capture" else "Start ${state.captureSource.label.lowercase()}",
-                onClick = { vm.toggleCapture() },
-                destructive = state.isCapturing,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-            )
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CittaPrimaryButton(
+                    text = if (state.omiConnected) "Pause BLE" else "Connect Omi",
+                    onClick = { vm.toggleOmiConnection() },
+                    modifier = Modifier.weight(1f),
+                )
+                CittaSecondaryButton(
+                    text = "Sync SD card",
+                    onClick = { vm.triggerOmiSdSync() },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 
@@ -316,66 +325,147 @@ private fun TasksTab(state: CittaUiState, vm: CittaViewModel) {
 }
 
 @Composable
-private fun ModelsAndMemoryTab(state: CittaUiState, vm: CittaViewModel) {
+fun DirectModelPickerSections(
+    state: CittaUiState,
+    vm: CittaViewModel,
+    showInstallButtons: Boolean,
+) {
     val palette = LocalCittaPalette.current
+    val asrModels = state.catalogModels.filter { it.stage == "asr" }
+    val llmModels = state.catalogModels.filter { it.stage == "llm" }
 
-    CittaSection(title = "Hardware profile") {
-        state.presets.forEachIndexed { idx, preset ->
-            if (idx > 0) CittaHairline()
-            val active = state.selectedPresetId == preset.id
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (active) palette.surfaceSubtle else palette.surface)
-                    .clickable { vm.selectPreset(preset.id) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(preset.name, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(2.dp))
-                    Text(preset.tagline, color = palette.inkMuted, fontSize = 12.sp, lineHeight = 17.sp)
+    Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        CittaSection(
+            title = "Speech recognition",
+            trailing = { Text("Local CPU", color = palette.inkMuted, fontSize = 12.sp) },
+        ) {
+            asrModels.forEachIndexed { idx, m ->
+                if (idx > 0) CittaHairline()
+                val selected = state.selectedAsrId == m.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (selected) palette.surfaceSubtle else palette.surface)
+                        .clickable { vm.selectAsrModel(m.id) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(m.name, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(2.dp))
+                        Text("${m.description} (${m.size_mb} MB)", color = palette.inkMuted, fontSize = 12.sp)
+                    }
+                    if (showInstallButtons) {
+                        CittaSecondaryButton(
+                            text = if (m.installed) "Installed" else "Install",
+                            onClick = { vm.triggerModelDownload(m.id) },
+                        )
+                    } else if (selected) {
+                        Icon(
+                            imageVector = Icons.Outlined.Check,
+                            contentDescription = "Selected",
+                            tint = palette.inkPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
-                if (active) {
-                    Icon(
-                        imageVector = Icons.Outlined.Check,
-                        contentDescription = "Active",
-                        tint = palette.inkPrimary,
-                        modifier = Modifier.size(18.dp),
+            }
+            CittaHairline()
+            CittaToggleRow(
+                title = "IndicConformer 600M",
+                subtitle = "22 Indian languages (Malayalam, Hindi, Tamil, Telugu, etc.)",
+                checked = state.indicAsrEnabled,
+                onCheckedChange = { vm.setIndicOptions(it, state.selectedIndicLang, state.translationEnabled) },
+            )
+            if (state.indicAsrEnabled) {
+                CittaHairline()
+                CittaToggleRow(
+                    title = "IndicTrans2 200M translation",
+                    subtitle = "100% offline Indic to English reading (260 MB)",
+                    checked = state.translationEnabled,
+                    onCheckedChange = { vm.setIndicOptions(true, state.selectedIndicLang, it) },
+                )
+            }
+        }
+
+        CittaSection(title = "Language model") {
+            Column(modifier = Modifier.padding(14.dp)) {
+                CittaSegmentedControl(
+                    options = listOf("local", "byok"),
+                    selected = state.selectedLlmMode,
+                    labelOf = { if (it == "local") "Local container" else "External API" },
+                    onSelect = { vm.updateByokConfig(it, state.byokBaseUrl, state.byokModelName, state.byokApiKeyInput) },
+                )
+            }
+            if (state.selectedLlmMode == "local") {
+                llmModels.forEach { m ->
+                    CittaHairline()
+                    val selected = state.selectedLlmModelId == m.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(if (selected) palette.surfaceSubtle else palette.surface)
+                            .clickable { vm.selectLlmModel(m.id) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(m.name, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(2.dp))
+                            Text("${m.size_mb} MB, ${m.license}", color = palette.inkMuted, fontSize = 12.sp)
+                        }
+                        if (showInstallButtons) {
+                            CittaSecondaryButton(
+                                text = if (m.installed) "Installed" else "Install",
+                                onClick = { vm.triggerModelDownload(m.id) },
+                            )
+                        } else if (selected) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = "Selected",
+                                tint = palette.inkPrimary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            } else {
+                CittaHairline()
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CittaFlatInput(
+                        label = "OpenAI-compatible base URL",
+                        value = state.byokBaseUrl,
+                        onValueChange = { vm.updateByokConfig("byok", it, state.byokModelName, state.byokApiKeyInput) },
+                        placeholder = "https://api.openai.com or http://ollama:11434",
+                    )
+                    CittaFlatInput(
+                        label = "Model name",
+                        value = state.byokModelName,
+                        onValueChange = { vm.updateByokConfig("byok", state.byokBaseUrl, it, state.byokApiKeyInput) },
+                        placeholder = "gpt-4o-mini or qwen3:8b",
+                    )
+                    CittaFlatInput(
+                        label = "API key (stored redacted on node)",
+                        value = state.byokApiKeyInput,
+                        onValueChange = { vm.updateByokConfig("byok", state.byokBaseUrl, state.byokModelName, it) },
+                        placeholder = "Optional for local Ollama",
                     )
                 }
             }
         }
     }
+}
 
-    CittaSection(
-        title = "Model catalog",
-        trailing = { Text("SHA-256 verified", color = palette.inkMuted, fontSize = 12.sp) },
-    ) {
-        state.catalogModels.forEachIndexed { idx, m ->
-            if (idx > 0) CittaHairline()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(m.name, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(2.dp))
-                    Text(m.description, color = palette.inkSecondary, fontSize = 12.sp)
-                    Spacer(Modifier.height(2.dp))
-                    Text("${m.size_mb} MB, ${m.license}", color = palette.inkMuted, fontSize = 11.sp)
-                }
-                CittaSecondaryButton(
-                    text = if (m.installed) "Installed" else "Install",
-                    onClick = { vm.triggerModelDownload(m.id) },
-                )
-            }
-        }
-    }
+@Composable
+private fun ModelsAndMemoryTab(state: CittaUiState, vm: CittaViewModel) {
+    val palette = LocalCittaPalette.current
+
+    DirectModelPickerSections(state = state, vm = vm, showInstallButtons = true)
 
     CittaSection(
         title = "Memory backends",

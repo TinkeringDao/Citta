@@ -194,7 +194,7 @@ fun OnboardingWizard(
 
             1 -> {
                 Text(
-                    text = "Used to attribute your voice and assign personal action items.",
+                    text = "Used to attribute your voice from your Omi pendant and assign personal action items.",
                     color = palette.inkSecondary,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
@@ -213,74 +213,17 @@ fun OnboardingWizard(
                     onValueChange = { vm.updateIdentityDraft(state.ownerName, it) },
                     placeholder = "Citta Node",
                 )
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    text = "Capture source",
-                    color = palette.inkSecondary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(bottom = 6.dp),
-                )
-                CittaSegmentedControl(
-                    options = CaptureSourceMode.entries,
-                    selected = state.captureSource,
-                    labelOf = { it.label },
-                    onSelect = { vm.setCaptureSource(it) },
-                )
             }
 
             2 -> {
                 Text(
-                    text = "Choose a profile sized to your server hardware. Individual speech and LLM models can be swapped later.",
+                    text = "Pick your speech recognition and language models. Weights download directly onto your Citta Node with SHA-256 verification.",
                     color = palette.inkSecondary,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                 )
                 Spacer(Modifier.height(16.dp))
-                CittaSection(title = "Hardware profile") {
-                    state.presets.forEachIndexed { idx, preset ->
-                        if (idx > 0) CittaHairline()
-                        val selected = state.selectedPresetId == preset.id
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(if (selected) palette.surfaceSubtle else palette.surface)
-                                .clickable { vm.selectPreset(preset.id) }
-                                .padding(horizontal = 14.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(preset.name, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                Spacer(Modifier.height(2.dp))
-                                Text(preset.tagline, color = palette.inkSecondary, fontSize = 12.sp, lineHeight = 17.sp)
-                            }
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Check,
-                                    contentDescription = "Selected",
-                                    tint = palette.inkPrimary,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                if (state.selectedLlmMode == "byok") {
-                    Spacer(Modifier.height(16.dp))
-                    CittaFlatInput(
-                        label = "OpenAI-compatible base URL",
-                        value = state.byokBaseUrl,
-                        onValueChange = { vm.updateByokConfig("byok", it, state.byokModelName, state.byokApiKeyInput) },
-                        placeholder = "https://api.openai.com",
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    CittaFlatInput(
-                        label = "Model identifier",
-                        value = state.byokModelName,
-                        onValueChange = { vm.updateByokConfig("byok", state.byokBaseUrl, it, state.byokApiKeyInput) },
-                        placeholder = "gpt-4o-mini",
-                    )
-                }
+                DirectModelPickerSections(state = state, vm = vm, showInstallButtons = false)
             }
 
             3 -> {
