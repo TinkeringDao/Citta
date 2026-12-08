@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Citta enforces transport security via CittaEndpointPolicy in OkHttp:
+  - HTTPS is mandatory for all public domains and Tailscale Serve (*.ts.net).
+  - Plain HTTP is allowed by CittaEndpointPolicy strictly for RFC 1918 LAN IPs,
+    Tailscale CGNAT (100.64.0.0/10), loopback, and .local/.lan hostnames.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

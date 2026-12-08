@@ -1,0 +1,707 @@
+package dev.tinkeringdao.citta.ui
+
+import android.app.Application
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.tinkeringdao.citta.data.CatalogModelDto
+import dev.tinkeringdao.citta.data.CittaEndpointPolicy
+import dev.tinkeringdao.citta.data.CittaRepository
+import dev.tinkeringdao.citta.data.EpisodeDto
+import dev.tinkeringdao.citta.data.HardwarePresetDto
+import dev.tinkeringdao.citta.data.MemoryItemDto
+import dev.tinkeringdao.citta.data.SecurePrefs
+import dev.tinkeringdao.citta.data.TodoItemDto
+import dev.tinkeringdao.citta.data.WaitingOnDto
+import dev.tinkeringdao.citta.theme.CittaThemeId
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+enum class CaptureSourceMode(val label: String) {
+    OMI_PENDANT("Omi CV1 BLE"),
+    PHONE_MIC("Phone Mic"),
+}
+
+enum class MainTab(val label: String) {
+    MIND("Mind"),
+    TASKS("Tasks"),
+    EXPLORE("Explore"),
+    MODELS("Models"),
+    NODE("Node"),
+}
+
+data class ExplorerSandboxResult(
+    val featureId: String,
+    val title: String,
+    val summary: String,
+    val details: List<String>,
+    val isLiveNode: Boolean,
+)
+
+data class CittaUiState(
+    val themeId: CittaThemeId = CittaThemeId.OLED_MATTE,
+    val showOnboarding: Boolean = true,
+    val onboardingStep: Int = 0, // 0=Pair, 1=Identity, 2=Models, 3=Memory, 4=Theme
+    val activeTab: MainTab = MainTab.MIND,
+    val isPaired: Boolean = false,
+    val isOfflineExplorerMode: Boolean = false,
+    val isConnected: Boolean = false,
+    val statusLabel: String = "Unpaired",
+    val activeEndpoint: String = "",
+    val lanUrl: String = "",
+    val tailscaleUrl: String = "",
+    val ownerName: String = "Owner",
+    val nodeName: String = "Citta Node",
+    val captureSource: CaptureSourceMode = CaptureSourceMode.PHONE_MIC,
+    val isCapturing: Boolean = false,
+    val pendantBattery: Int? = null,
+    val pendantCharging: Boolean = false,
+
+    // Modular Model & Memory State
+    val selectedPresetId: String = "multilingual-cpu",
+    val selectedAsrId: String = "parakeet-tdt-0.6b-v3-int8",
+    val selectedIndicLang: String = "ml",
+    val selectedLlmMode: String = "local", // local | byok
+    val selectedLlmModelId: String = "gemma-4-e2b-q4",
+    val byokBaseUrl: String = "",
+    val byokModelName: String = "",
+    val byokApiKeyInput: String = "",
+    val hindsightEnabled: Boolean = false,
+    val hindsightEndpoint: String = "",
+    val qdrantEnabled: Boolean = false,
+    val qdrantUrl: String = "",
+    val webhookEnabled: Boolean = false,
+    val webhookUrl: String = "",
+    val presets: List<HardwarePresetDto> = DEFAULT_PRESETS,
+    val catalogModels: List<CatalogModelDto> = DEFAULT_MODELS,
+
+    // Live Data
+    val memories: List<MemoryItemDto> = emptyList(),
+    val episodes: List<EpisodeDto> = emptyList(),
+    val todos: List<TodoItemDto> = emptyList(),
+    val waitingOn: List<WaitingOnDto> = emptyList(),
+    val askQuery: String = "",
+    val askAnswer: String = "",
+
+    // Interactive Explorer Sandbox
+    val activeExplorerFeature: String = "wake_command",
+    val explorerSampleInput: String = "Hey Citta, remind me to renew the passport next Tuesday",
+    val explorerResult: ExplorerSandboxResult? = null,
+
+    // Feedback
+    val bannerMessage: String? = null,
+    val isBusy: Boolean = false,
+    val lastExportPreview: String? = null,
+) {
+    companion object {
+        val DEFAULT_PRESETS = listOf(
+            HardwarePresetDto(
+                id = "lite-cpu",
+                name = "Lite CPU (4–8 GB RAM)",
+                tagline = "Parakeet v3 (25 EU langs) + sqlite-vec + Gemma 3 1B",
+                min_ram_gb = 4,
+                llm_mode = "local",
+                notes = "Ideal for Raspberry Pi 5 or 4–8 GB mini-PCs.",
+            ),
+            HardwarePresetDto(
+                id = "multilingual-cpu",
+                name = "Multilingual CPU (8–16 GB RAM)",
+                tagline = "Parakeet v3 + IndicConformer (22 Indian langs) + IndicTrans2 + Gemma 4 E2B",
+                min_ram_gb = 8,
+                llm_mode = "local",
+                notes = "100% offline multilingual accuracy on pure CPU.",
+            ),
+            HardwarePresetDto(
+                id = "gpu-byok",
+                name = "GPU / External BYOK",
+                tagline = "Local speech & sqlite-vec + NVIDIA GPU, Ollama, or OpenAI-compatible API",
+                min_ram_gb = 4,
+                llm_mode = "byok",
+                notes = "Keep audio local while routing reasoning to your preferred endpoint.",
+            ),
+        )
+
+        val DEFAULT_MODELS = listOf(
+            CatalogModelDto("parakeet-tdt-0.6b-v3-int8", "asr", "NVIDIA Parakeet-TDT 0.6B v3 (INT8)", "25 European languages on CPU", 640, 2, "CC-BY-4.0", recommended = true),
+            CatalogModelDto("faster-whisper-small", "asr", "Whisper Small (INT8)", "99 languages fallback ASR", 480, 2, "MIT"),
+            CatalogModelDto("indicconformer-600m-rnnt", "indic_asr", "AI4Bharat IndicConformer 600M RNNT", "22 Indian languages via 0.7 MB adapters", 2400, 4, "MIT", recommended = true),
+            CatalogModelDto("indictrans2-200m-int8", "translation", "AI4Bharat IndicTrans2 200M INT8", "Offline Indic → English translation", 260, 1, "MIT"),
+            CatalogModelDto("multilingual-e5-small-int8", "embedding", "Multilingual E5 Small (ONNX)", "384-dim semantic vectors for sqlite-vec", 118, 1, "MIT", recommended = true),
+            CatalogModelDto("gemma-4-e2b-q4", "llm", "Google Gemma 4 E2B (Q4_0)", "Balanced local CPU extraction & recall", 3200, 6, "Gemma Terms", recommended = true),
+            CatalogModelDto("gemma-3-1b-q4", "llm", "Google Gemma 3 1B (Q4_K_M)", "Compact local LLM for 4 GB nodes", 810, 2, "Gemma Terms"),
+            CatalogModelDto("qwen3-4b-q4", "llm", "Qwen 3 4B Instruct (Q4_K_M)", "Apache-2.0 local LLM for 8+ GB / GPU", 2500, 6, "Apache-2.0"),
+        )
+    }
+}
+
+class CittaViewModel(application: Application) : AndroidViewModel(application) {
+    private val prefs = SecurePrefs(application)
+    private val repo = CittaRepository()
+    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+    private val _state = MutableStateFlow(
+        CittaUiState(
+            themeId = prefs.theme(),
+            showOnboarding = !prefs.isOnboardingCompleted(),
+            isPaired = !prefs.readDeviceToken().isNullOrBlank(),
+            lanUrl = prefs.lanUrl(),
+            tailscaleUrl = prefs.tailscaleUrl(),
+        )
+    )
+    val state: StateFlow<CittaUiState> = _state.asStateFlow()
+
+    init {
+        if (_state.value.isPaired) {
+            refreshAll()
+        } else {
+            runExplorerFeature("wake_command", _state.value.explorerSampleInput)
+        }
+    }
+
+    fun selectTheme(themeId: CittaThemeId) {
+        prefs.saveTheme(themeId)
+        _state.update { it.copy(themeId = themeId) }
+    }
+
+    fun cycleTheme() {
+        val all = CittaThemeId.entries
+        val next = all[(all.indexOf(_state.value.themeId) + 1) % all.size]
+        selectTheme(next)
+    }
+
+    fun selectTab(tab: MainTab) {
+        _state.update { it.copy(activeTab = tab, bannerMessage = null) }
+    }
+
+    fun setOnboardingStep(step: Int) {
+        _state.update { it.copy(onboardingStep = step.coerceIn(0, 4), bannerMessage = null) }
+    }
+
+    fun reopenSetupWizard() {
+        _state.update { it.copy(showOnboarding = true, onboardingStep = 0) }
+    }
+
+    fun enterOfflineExplorerMode() {
+        prefs.setOnboardingCompleted(true)
+        _state.update {
+            it.copy(
+                showOnboarding = false,
+                isOfflineExplorerMode = true,
+                statusLabel = "Explorer",
+                activeTab = MainTab.EXPLORE,
+                bannerMessage = "Offline Explorer active — pair a Docker Citta Node anytime from the Node tab.",
+            )
+        }
+        runExplorerFeature("wake_command", _state.value.explorerSampleInput)
+    }
+
+    fun handleIncomingPairingUri(rawUri: String) {
+        val parsed = CittaEndpointPolicy.parsePairingUri(rawUri) ?: return
+        pairNode(parsed.lanUrl, parsed.tailscaleUrl, parsed.code)
+    }
+
+    fun pairNode(lanInput: String, tailscaleInput: String, rawCodeOrUri: String) {
+        val parsed = CittaEndpointPolicy.parsePairingUri(rawCodeOrUri)
+        val lan = (parsed?.lanUrl?.ifBlank { lanInput } ?: lanInput).trim().trimEnd('/')
+        val ts = (parsed?.tailscaleUrl?.ifBlank { tailscaleInput } ?: tailscaleInput).trim().trimEnd('/')
+        val code = (parsed?.code ?: rawCodeOrUri).trim()
+
+        if (lan.isBlank() && ts.isBlank()) {
+            _state.update { it.copy(bannerMessage = "Enter a LAN URL, a Tailscale HTTPS URL, or paste a citta://pair URI.") }
+            return
+        }
+        if (lan.isNotBlank() && !CittaEndpointPolicy.isAllowedUrl(lan)) {
+            _state.update { it.copy(bannerMessage = "Public hosts require HTTPS. Plain HTTP is only allowed on private LAN / Tailscale IPs.") }
+            return
+        }
+        if (ts.isNotBlank() && !CittaEndpointPolicy.isAllowedUrl(ts)) {
+            _state.update { it.copy(bannerMessage = "Tailscale Serve domains (*.ts.net) must use https://.") }
+            return
+        }
+        if (code.length < 10) {
+            _state.update { it.copy(bannerMessage = "Enter the one-time pairing code printed in docker compose logs.") }
+            return
+        }
+
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, bannerMessage = null) }
+            try {
+                val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Citta Android" }
+                val (activeBase, claimed) = repo.claimPairing(lan, ts, code, deviceName)
+                prefs.saveDeviceToken(claimed.token)
+                prefs.saveEndpoints(lan, ts)
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        isPaired = true,
+                        isOfflineExplorerMode = false,
+                        isConnected = true,
+                        statusLabel = "Connected",
+                        activeEndpoint = activeBase,
+                        lanUrl = lan,
+                        tailscaleUrl = ts,
+                        onboardingStep = 1,
+                        bannerMessage = "Paired securely with ${activeBase} (Keystore AES-256-GCM token stored).",
+                    )
+                }
+                refreshAll()
+            } catch (e: Exception) {
+                _state.update { it.copy(isBusy = false, bannerMessage = "Pairing failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun updateIdentityDraft(ownerName: String, nodeName: String) {
+        _state.update { it.copy(ownerName = ownerName, nodeName = nodeName) }
+    }
+
+    fun selectPreset(presetId: String) {
+        val preset = _state.value.presets.firstOrNull { it.id == presetId }
+        _state.update {
+            it.copy(
+                selectedPresetId = presetId,
+                selectedLlmMode = preset?.llm_mode ?: it.selectedLlmMode,
+            )
+        }
+    }
+
+    fun selectIndicLang(code: String) {
+        _state.update { it.copy(selectedIndicLang = code) }
+    }
+
+    fun updateByokConfig(mode: String, baseUrl: String, model: String, apiKey: String) {
+        _state.update {
+            it.copy(
+                selectedLlmMode = mode,
+                byokBaseUrl = baseUrl,
+                byokModelName = model,
+                byokApiKeyInput = apiKey,
+            )
+        }
+    }
+
+    fun updateMemoryBackends(
+        hindsightEnabled: Boolean,
+        hindsightEndpoint: String,
+        qdrantEnabled: Boolean,
+        qdrantUrl: String,
+        webhookEnabled: Boolean,
+        webhookUrl: String,
+    ) {
+        _state.update {
+            it.copy(
+                hindsightEnabled = hindsightEnabled,
+                hindsightEndpoint = hindsightEndpoint,
+                qdrantEnabled = qdrantEnabled,
+                qdrantUrl = qdrantUrl,
+                webhookEnabled = webhookEnabled,
+                webhookUrl = webhookUrl,
+            )
+        }
+    }
+
+    fun finishOnboarding() {
+        prefs.setOnboardingCompleted(true)
+        val cur = _state.value
+        _state.update { it.copy(showOnboarding = false, activeTab = MainTab.MIND) }
+        if (!cur.isPaired) return
+        saveSettingsToNode(markSetupDone = true)
+    }
+
+    fun saveSettingsToNode(markSetupDone: Boolean = false) {
+        val token = prefs.readDeviceToken() ?: return
+        val cur = _state.value
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, bannerMessage = null) }
+            try {
+                val patch = buildJsonObject {
+                    put("owner_name", cur.ownerName.ifBlank { "Owner" })
+                    put("node_name", cur.nodeName.ifBlank { "Citta Node" })
+                    if (markSetupDone) put("setup_completed", true)
+                    put("hardware_preset", cur.selectedPresetId)
+                    put("asr_model_id", cur.selectedAsrId)
+                    put("indic_language", cur.selectedIndicLang)
+                    put("llm_mode", cur.selectedLlmMode)
+                    put("llm_model_id", cur.selectedLlmModelId)
+                    if (cur.selectedLlmMode == "byok") {
+                        put("llm_base_url", cur.byokBaseUrl.trim())
+                        put("llm_byok_model", cur.byokModelName.trim())
+                        if (cur.byokApiKeyInput.isNotBlank()) put("llm_api_key", cur.byokApiKeyInput.trim())
+                    }
+                    put("hindsight_enabled", cur.hindsightEnabled)
+                    put("hindsight_endpoint", cur.hindsightEndpoint.trim())
+                    put("qdrant_enabled", cur.qdrantEnabled)
+                    put("qdrant_url", cur.qdrantUrl.trim())
+                    put("webhook_enabled", cur.webhookEnabled)
+                    put("webhook_url", cur.webhookUrl.trim())
+                    put("default_theme", cur.themeId.storageKey)
+                }
+                repo.patchJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/settings", patch)
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        byokApiKeyInput = "",
+                        bannerMessage = "Node configuration synced securely.",
+                    )
+                }
+                refreshAll()
+            } catch (e: Exception) {
+                _state.update { it.copy(isBusy = false, bannerMessage = "Settings update failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun triggerModelDownload(modelId: String) {
+        val token = prefs.readDeviceToken()
+        if (token.isNullOrBlank()) {
+            _state.update { it.copy(bannerMessage = "Pair a Citta Node first to download models to /data/models.") }
+            return
+        }
+        val cur = _state.value
+        viewModelScope.launch {
+            try {
+                val body = buildJsonObject {
+                    put("model_id", modelId)
+                    if (modelId == "indicconformer-600m-rnnt") put("indic_language", cur.selectedIndicLang)
+                }
+                repo.postJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/models/download", body)
+                _state.update { it.copy(bannerMessage = "Started SHA-256 verified download for $modelId.") }
+            } catch (e: Exception) {
+                _state.update { it.copy(bannerMessage = "Download request failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun refreshAll() {
+        val token = prefs.readDeviceToken() ?: return
+        val cur = _state.value
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true) }
+            try {
+                val (activeBase, statusObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/status")
+                val owner = statusObj["owner_name"]?.jsonPrimitive?.content ?: cur.ownerName
+                val node = statusObj["node_name"]?.jsonPrimitive?.content ?: cur.nodeName
+
+                val (_, memObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/memories?limit=30")
+                val (_, epObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/episodes?limit=20")
+                val (_, tdObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/todos")
+                val (_, woObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/waiting-on")
+                val (_, catObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/models/catalog")
+
+                val memories = memObj["memories"]?.jsonArray?.map {
+                    json.decodeFromJsonElement(MemoryItemDto.serializer(), it)
+                }.orEmpty()
+                val episodes = epObj["episodes"]?.jsonArray?.map {
+                    json.decodeFromJsonElement(EpisodeDto.serializer(), it)
+                }.orEmpty()
+                val todos = tdObj["todos"]?.jsonArray?.map {
+                    json.decodeFromJsonElement(TodoItemDto.serializer(), it)
+                }.orEmpty()
+                val waiting = woObj["waiting_on"]?.jsonArray?.map {
+                    json.decodeFromJsonElement(WaitingOnDto.serializer(), it)
+                }.orEmpty()
+                val presets = catObj["presets"]?.jsonArray?.map {
+                    json.decodeFromJsonElement(HardwarePresetDto.serializer(), it)
+                } ?: cur.presets
+                val models = catObj["models"]?.jsonArray?.map {
+                    json.decodeFromJsonElement(CatalogModelDto.serializer(), it)
+                } ?: cur.catalogModels
+
+                val isTailscale = activeBase.contains(".ts.net") || activeBase.contains("100.")
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        isConnected = true,
+                        statusLabel = if (isTailscale) "Tailscale" else "Connected",
+                        activeEndpoint = activeBase,
+                        ownerName = owner,
+                        nodeName = node,
+                        memories = memories,
+                        episodes = episodes,
+                        todos = todos,
+                        waitingOn = waiting,
+                        presets = presets,
+                        catalogModels = models,
+                    )
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        isConnected = false,
+                        statusLabel = "Offline",
+                        bannerMessage = "Node unreachable: ${e.message}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun setCaptureSource(mode: CaptureSourceMode) {
+        _state.update { it.copy(captureSource = mode) }
+    }
+
+    fun toggleCapture() {
+        _state.update { it.copy(isCapturing = !it.isCapturing) }
+    }
+
+    fun askCitta(question: String) {
+        val q = question.trim()
+        if (q.isEmpty()) return
+        val token = prefs.readDeviceToken()
+        val cur = _state.value
+        _state.update { it.copy(askQuery = q) }
+        if (token.isNullOrBlank()) {
+            _state.update {
+                it.copy(
+                    askAnswer = "Offline Explorer preview: hybrid 4-way RRF combines FTS5 exact match, German umlaut folding, and 384-dim multilingual-e5-small semantic vectors locally on your Citta Node.",
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val (_, resp) = repo.postJson(
+                    cur.lanUrl,
+                    cur.tailscaleUrl,
+                    token,
+                    "/v1/ask",
+                    buildJsonObject { put("question", q) },
+                )
+                _state.update { it.copy(askAnswer = resp["answer"]?.jsonPrimitive?.content ?: "No results.") }
+            } catch (e: Exception) {
+                _state.update { it.copy(askAnswer = "Recall error: ${e.message}") }
+            }
+        }
+    }
+
+    fun toggleTodoDone(todo: TodoItemDto) {
+        val next = if (todo.status == "done") "open" else "done"
+        val token = prefs.readDeviceToken() ?: return
+        val cur = _state.value
+        viewModelScope.launch {
+            try {
+                repo.patchJson(
+                    cur.lanUrl,
+                    cur.tailscaleUrl,
+                    token,
+                    "/v1/todos/${todo.id}",
+                    buildJsonObject { put("status", next) },
+                )
+                refreshAll()
+            } catch (e: Exception) {
+                _state.update { it.copy(bannerMessage = "Todo update failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun runExplorerFeature(featureId: String, sampleInput: String = "") {
+        val input = sampleInput.ifBlank {
+            when (featureId) {
+                "wake_command" -> "Hey Citta, remind me to renew the passport next Tuesday"
+                "action_items" -> "Remind me to send the invoice before Friday. Sam promised to send the final CAD drawing."
+                "ask_recall" -> "passport renewal"
+                else -> ""
+            }
+        }
+        _state.update { it.copy(activeExplorerFeature = featureId, explorerSampleInput = input) }
+
+        val token = prefs.readDeviceToken()
+        val cur = _state.value
+        if (!token.isNullOrBlank() && cur.isConnected && featureId != "phone_mic") {
+            viewModelScope.launch {
+                try {
+                    val (_, obj) = repo.postJson(
+                        cur.lanUrl,
+                        cur.tailscaleUrl,
+                        token,
+                        "/v1/sandbox/run",
+                        buildJsonObject {
+                            put("feature", featureId)
+                            put("sample_text", input)
+                        },
+                    )
+                    val expl = obj["explanation"]?.jsonPrimitive?.content.orEmpty()
+                    val persisted = obj["persisted"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val details = buildList {
+                        add("Persisted to live DB: $persisted (100% isolated sandbox)")
+                        obj["wake_command"]?.jsonPrimitive?.content?.let { add("Detected wake command: \"$it\"") }
+                        obj["extracted_todos"]?.jsonArray?.forEach {
+                            val title = it.jsonObject["title"]?.jsonPrimitive?.content.orEmpty()
+                            add("Grounded Todo → $title")
+                        }
+                        obj["todos"]?.jsonArray?.forEach {
+                            val title = it.jsonObject["title"]?.jsonPrimitive?.content.orEmpty()
+                            add("Owner Todo → $title")
+                        }
+                        obj["waiting_on"]?.jsonArray?.forEach {
+                            val p = it.jsonObject["person"]?.jsonPrimitive?.content.orEmpty()
+                            val item = it.jsonObject["item"]?.jsonPrimitive?.content.orEmpty()
+                            add("Waiting-On ($p) → $item")
+                        }
+                        obj["pipeline"]?.jsonArray?.forEach { add("Stage: ${it.jsonPrimitive.content}") }
+                        obj["tiers"]?.jsonArray?.forEach {
+                            val n = it.jsonObject["name"]?.jsonPrimitive?.content.orEmpty()
+                            val d = it.jsonObject["detail"]?.jsonPrimitive?.content.orEmpty()
+                            add("$n — $d")
+                        }
+                        obj["memory_default"]?.jsonPrimitive?.content?.let { add("Default store: $it") }
+                    }
+                    _state.update {
+                        it.copy(
+                            explorerResult = ExplorerSandboxResult(
+                                featureId = featureId,
+                                title = featureTitle(featureId),
+                                summary = expl,
+                                details = details,
+                                isLiveNode = true,
+                            )
+                        )
+                    }
+                    return@launch
+                } catch (_: Exception) {
+                    // Fall through cleanly to local offline preview
+                }
+            }
+        }
+
+        // Local deterministic preview (works even before Docker server is paired!)
+        _state.update {
+            it.copy(
+                explorerResult = localExplorerPreview(featureId, input, cur.ownerName)
+            )
+        }
+    }
+
+    fun exportMarkdownPreview() {
+        val token = prefs.readDeviceToken()
+        val cur = _state.value
+        if (token.isNullOrBlank()) {
+            _state.update {
+                it.copy(
+                    lastExportPreview = "# Citta Memory Export\n\nPair a Citta Node to export your full Markdown archive with one tap.",
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val md = repo.getMarkdownExport(cur.lanUrl, cur.tailscaleUrl, token)
+                _state.update { it.copy(lastExportPreview = md, bannerMessage = "Markdown export generated (${md.length} bytes).") }
+            } catch (e: Exception) {
+                _state.update { it.copy(bannerMessage = "Export failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun unpairNode() {
+        prefs.clearSession()
+        _state.update {
+            it.copy(
+                isPaired = false,
+                isConnected = false,
+                statusLabel = "Unpaired",
+                showOnboarding = true,
+                onboardingStep = 0,
+                bannerMessage = "Device token cleared from Android Keystore.",
+            )
+        }
+    }
+
+    private fun featureTitle(id: String): String = when (id) {
+        "ble_custody" -> "Omi CV1 BLE & 3-Tier SD Custody"
+        "phone_mic" -> "Phone-Mic Capture Mode"
+        "wake_command" -> "Voice Wake Commands"
+        "ask_recall" -> "Ask Citta Hybrid Recall"
+        "action_items" -> "Grounded Todos & Waiting-On"
+        "models_memory" -> "Modular Models & Memory Backends"
+        else -> id
+    }
+
+    private fun localExplorerPreview(id: String, input: String, ownerName: String): ExplorerSandboxResult =
+        when (id) {
+            "wake_command" -> {
+                val cleaned = input.replace(Regex("(?i)^.*citta[,:\\s]+(remind me to\\s+)?"), "").trim()
+                ExplorerSandboxResult(
+                    featureId = id,
+                    title = featureTitle(id),
+                    summary = "Speaking \"Hey Citta...\" creates an instant quote-grounded Action Item without cloud round-trips.",
+                    details = listOf(
+                        "Input: \"$input\"",
+                        "Wake trigger matched: Hey Citta",
+                        "Grounded Todo ($ownerName) → ${cleaned.ifBlank { "Renew the passport next Tuesday" }}",
+                        "Sandbox mode · Zero writes to live database",
+                    ),
+                    isLiveNode = false,
+                )
+            }
+            "action_items" -> ExplorerSandboxResult(
+                featureId = id,
+                title = featureTitle(id),
+                summary = "Separates commitments you own (Todos) from deliverables owed by someone else (Waiting-On), while blocking TV/podcast background chatter.",
+                details = listOf(
+                    "Owner Todo ($ownerName) → Send the invoice before Friday",
+                    "Waiting-On (Sam) → Final CAD drawing",
+                    "Background \"Listening\" speaker guard: active (0 false todos)",
+                ),
+                isLiveNode = false,
+            )
+            "ask_recall" -> ExplorerSandboxResult(
+                featureId = id,
+                title = featureTitle(id),
+                summary = "Searches your embedded SQLite store in ~15 ms using 4-way Reciprocal Rank Fusion across 100+ languages.",
+                details = listOf(
+                    "Query: \"$input\"",
+                    "1. FTS5 exact Unicode lexical match",
+                    "2. German umlaut-folded FTS match (ä→ae, ö→oe, ü→ue)",
+                    "3. 384-dim multilingual-e5-small semantic vector (sqlite-vec)",
+                    "4. Temporal validity filter (hides superseded memories)",
+                ),
+                isLiveNode = false,
+            )
+            "ble_custody" -> ExplorerSandboxResult(
+                featureId = id,
+                title = featureTitle(id),
+                summary = "Zero-loss capture across Omi CV1 BLE live audio and Gen-3 SD NAND ring custody.",
+                details = listOf(
+                    "Tier 1 · Live BLE Opus frames (19B10001) while pendant is near your phone",
+                    "Tier 2 · SD Card Ring Custody (30295781) buffers walks offline until ACK'd",
+                    "Tier 3 · Dual LAN ↔ Tailscale HTTPS failover uploads automatically",
+                ),
+                isLiveNode = false,
+            )
+            "phone_mic" -> ExplorerSandboxResult(
+                featureId = id,
+                title = featureTitle(id),
+                summary = "No Omi pendant yet? Switch Capture Source to Phone Mic on the Mind tab to stream 16 kHz audio straight to your Citta Node.",
+                details = listOf(
+                    "Same transcription, speaker ID, wake commands, and memory extraction pipeline",
+                    "Authenticated over Bearer WebSocket (/v1/audio/stream) with 64 KB frame caps",
+                    "Ideal for evaluating Citta immediately or while your pendant charges",
+                ),
+                isLiveNode = false,
+            )
+            else -> ExplorerSandboxResult(
+                featureId = id,
+                title = featureTitle(id),
+                summary = "Every speech, translation, LLM, and memory layer is user-selectable from inside the app.",
+                details = listOf(
+                    "Default Memory: Embedded SQLite + FTS5 + sqlite-vec (0 extra containers)",
+                    "Optional Sinks: Hindsight (--profile hindsight), Qdrant, Signed HMAC Webhook",
+                    "External Agents: Built-in authenticated /mcp server for Claude, Cursor, OpenClaw",
+                    "Models: Parakeet v3 (25 EU), IndicConformer (22 Indian), Gemma 4 / Qwen 3 / BYOK",
+                ),
+                isLiveNode = false,
+            )
+        }
+}
