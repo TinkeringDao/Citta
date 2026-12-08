@@ -1,0 +1,52 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Runtime Data & Models (never commit personal DBs or weights)
+data/
+models/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.onnx
+*.gguf
+*.bin
+*.wav
+*.opus
+*.pcm
+
+# Secrets & Local Environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.keystore
+
+# Android / Gradle
+android_app/.gradle/
+android_app/build/
+android_app/app/build/
+android_app/local.properties
+android_app/.idea/
+*.apk
+*.aab
+*.iml
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

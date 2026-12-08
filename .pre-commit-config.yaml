@@ -1,0 +1,13 @@
+repos:
+  - repo: local
+    hooks:
+      - id: citta-opsec-hygiene
+        name: Block personal metadata, private IPs, and AI footprint files
+        entry: python3 scripts/check_opsec.py
+        language: system
+        pass_filenames: false
+      - id: citta-pytest
+        name: Run Citta test and security suite
+        entry: uv run pytest -q
+        language: system
+        pass_filenames: false

@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "citta"
+version = "1.0.0"
+description = "Self-hosted, privacy-first wearable memory system with modular models and pluggable memory backends."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [{ name = "TinkeringDao" }]
+keywords = ["self-hosted", "wearable", "omi", "speech-recognition", "local-ai", "memory", "mcp", "privacy"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = [
+  "fastapi>=0.115.0,<1.0.0",
+  "uvicorn[standard]>=0.32.0,<1.0.0",
+  "pydantic>=2.9.0,<3.0.0",
+  "httpx>=0.27.0,<1.0.0",
+  "argon2-cffi>=23.1.0,<26.0.0",
+  "numpy>=1.26.0,<3.0.0",
+  "python-multipart>=0.0.12,<1.0.0",
+  "segno>=1.6.1,<2.0.0",
+  "zeroconf>=0.136.0,<1.0.0",
+]
+
+[project.optional-dependencies]
+audio = [
+  "onnxruntime>=1.19.0,<2.0.0",
+  "sherpa-onnx>=1.10.30",
+  "faster-whisper>=1.1.0",
+  "opuslib>=3.0.1",
+  "tokenizers>=0.20.0",
+  "sentencepiece>=0.2.0",
+  "sqlite-vec>=0.1.6",
+]
+dev = [
+  "pytest>=8.3.0",
+  "pytest-asyncio>=0.24.0",
+  "ruff>=0.7.0",
+]
+
+[project.scripts]
+citta-gateway = "citta.api.server:main"
+citta-llm-supervisor = "citta.llm_supervisor:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/citta"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

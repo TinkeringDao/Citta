@@ -1,0 +1,38 @@
+Citta ("never forget your mind")
+Copyright 2026 TinkeringDao
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+THIRD-PARTY ATTRIBUTION & INTEROPERABILITY NOTICE
+================================================================================
+
+1. Based Hardware / Omi Open-Source Wearable Ecosystem
+   Citta provides clean-room BLE GATT and SD-card audio interoperability for
+   Omi CV1 wearable hardware created by Based Hardware (https://omi.me,
+   https://github.com/BasedHardware/omi, MIT License). Citta is an independent
+   open-source project and is not affiliated with or endorsed by Based Hardware.
+
+2. Speech Recognition, Translation, Embeddings & Inference Runtimes
+   Model weights are NOT redistributed in this repository; users download
+   selected models directly from upstream model hosts at runtime via the
+   in-app Model Manager, subject to each upstream project's license:
+
+   - NVIDIA Parakeet-TDT-0.6B-v3 (CC-BY-4.0) — https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+   - AI4Bharat IndicConformer-600M-Multilingual (MIT) — https://huggingface.co/ai4bharat/indic-conformer-600m-multilingual
+   - AI4Bharat IndicTrans2-200M (MIT) — https://huggingface.co/ai4bharat/indictrans2-indic-en-dist-200M
+   - OpenAI Whisper / SYSTRAN faster-whisper (MIT) — https://github.com/SYSTRAN/faster-whisper
+   - Google Gemma 4 / Gemma 3 (Gemma Terms of Use) — https://ai.google.dev/gemma/terms
+   - Alibaba Qwen 3 (Apache-2.0) — https://huggingface.co/Qwen
+   - intfloat/multilingual-e5-small (MIT) — https://huggingface.co/intfloat/multilingual-e5-small
+   - Silero VAD (MIT) — https://github.com/snakers4/silero-vad
+   - 3D-Speaker CAM++ (Apache-2.0) — https://github.com/modelscope/3D-Speaker
+   - sherpa-onnx (Apache-2.0) — https://github.com/k2-fsa/sherpa-onnx
+   - llama.cpp (MIT) — https://github.com/ggml-org/llama.cpp
+   - ONNX Runtime (MIT) — https://github.com/microsoft/onnxruntime
+   - sqlite-vec (Apache-2.0 / MIT) — https://github.com/asg017/sqlite-vec
+
+3. Optional Pluggable Memory & Networking Integrations
+   - Hindsight (optional external memory sidecar)
+   - Qdrant (Apache-2.0, optional external vector store)
+   - Tailscale (BSD-3-Clause, optional remote mesh transport)
