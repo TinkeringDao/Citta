@@ -43,8 +43,9 @@ data class CittaPalette(
     val inkPrimary: Color,
     val inkSecondary: Color,
     val inkMuted: Color,
-    /** Primary high-contrast interactive button fill (quiet monochrome, never neon). */
+    /** Primary interactive button fill & 1dp border (quiet matte surface, never blinding white). */
     val actionBg: Color,
+    val actionBorder: Color,
     val actionInk: Color,
     /** Restrained single focal accent (logo core dot, active indicator hairline, focus state). */
     val accent: Color,
@@ -69,8 +70,9 @@ object CittaPalettes {
         inkPrimary = Color(0xFFEDECE7),
         inkSecondary = Color(0xFF9C9B95),
         inkMuted = Color(0xFF63635F),
-        actionBg = Color(0xFFEDECE7),
-        actionInk = Color(0xFF0A0A0C),
+        actionBg = Color(0xFF17181C),
+        actionBorder = Color(0xFF424652),
+        actionInk = Color(0xFFEDECE7),
         accent = Color(0xFFC92A2A),
         beacon = Color(0xFF6B8F8A),
         success = Color(0xFF5FA372),
@@ -91,8 +93,9 @@ object CittaPalettes {
         inkPrimary = Color(0xFFE6EDF4),
         inkSecondary = Color(0xFF9AB0C4),
         inkMuted = Color(0xFF647A8F),
-        actionBg = Color(0xFFD9E6F2),
-        actionInk = Color(0xFF0F141A),
+        actionBg = Color(0xFF1D2835),
+        actionBorder = Color(0xFF6889A3),
+        actionInk = Color(0xFFE6EDF4),
         accent = Color(0xFF7EA2BA),
         beacon = Color(0xFF627E99),
         success = Color(0xFF7CA382),
@@ -113,8 +116,9 @@ object CittaPalettes {
         inkPrimary = Color(0xFFE9F0EA),
         inkSecondary = Color(0xFFA0B3A3),
         inkMuted = Color(0xFF6A7D6D),
-        actionBg = Color(0xFFDEE8DF),
-        actionInk = Color(0xFF111613),
+        actionBg = Color(0xFF1F2B23),
+        actionBorder = Color(0xFF748F6B),
+        actionInk = Color(0xFFE9F0EA),
         accent = Color(0xFF8CA67B),
         beacon = Color(0xFF6D907B),
         success = Color(0xFF8CA67B),
@@ -135,8 +139,9 @@ object CittaPalettes {
         inkPrimary = Color(0xFFEBDBB2),
         inkSecondary = Color(0xFFB5A78D),
         inkMuted = Color(0xFF85796B),
-        actionBg = Color(0xFFEBDBB2),
-        actionInk = Color(0xFF1D2021),
+        actionBg = Color(0xFF353230),
+        actionBorder = Color(0xFF8E7F6B),
+        actionInk = Color(0xFFEBDBB2),
         accent = Color(0xFFCC4B37),
         beacon = Color(0xFFC49B3E),
         success = Color(0xFF98971A),
@@ -157,8 +162,9 @@ object CittaPalettes {
         inkPrimary = Color(0xFF17191C),
         inkSecondary = Color(0xFF565B63),
         inkMuted = Color(0xFF878C94),
-        actionBg = Color(0xFF17191C),
-        actionInk = Color(0xFFF5F4EF),
+        actionBg = Color(0xFFE8E5DC),
+        actionBorder = Color(0xFF9B9689),
+        actionInk = Color(0xFF17191C),
         accent = Color(0xFFC92A2A),
         beacon = Color(0xFF2A6F6D),
         success = Color(0xFF2B6E44),
@@ -195,6 +201,7 @@ fun CittaTheme(
     val inkSecondary by animateColorAsState(target.inkSecondary, animSpec, label = "inkSecondary")
     val inkMuted by animateColorAsState(target.inkMuted, animSpec, label = "inkMuted")
     val actionBg by animateColorAsState(target.actionBg, animSpec, label = "actionBg")
+    val actionBorder by animateColorAsState(target.actionBorder, animSpec, label = "actionBorder")
     val actionInk by animateColorAsState(target.actionInk, animSpec, label = "actionInk")
     val accent by animateColorAsState(target.accent, animSpec, label = "accent")
     val beacon by animateColorAsState(target.beacon, animSpec, label = "beacon")
@@ -209,6 +216,7 @@ fun CittaTheme(
         inkSecondary = inkSecondary,
         inkMuted = inkMuted,
         actionBg = actionBg,
+        actionBorder = actionBorder,
         actionInk = actionInk,
         accent = accent,
         beacon = beacon,

@@ -91,7 +91,7 @@ fun CittaHairline() {
     HorizontalDivider(thickness = 1.dp, color = LocalCittaPalette.current.border)
 }
 
-/** High-contrast monochrome primary button — crisp 6dp corners, zero neon fills. */
+/** Quiet matte primary button with crisp 1dp border — zero blinding white or neon fills. */
 @Composable
 fun CittaPrimaryButton(
     text: String,
@@ -102,13 +102,18 @@ fun CittaPrimaryButton(
 ) {
     val palette = LocalCittaPalette.current
     val bg = when {
-        !enabled -> palette.surfaceSubtle
-        destructive -> palette.danger
+        !enabled -> palette.surface
+        destructive -> palette.danger.copy(alpha = 0.16f)
         else -> palette.actionBg
+    }
+    val border = when {
+        !enabled -> palette.border
+        destructive -> palette.danger.copy(alpha = 0.72f)
+        else -> palette.actionBorder
     }
     val fg = when {
         !enabled -> palette.inkMuted
-        destructive -> Color.White
+        destructive -> palette.danger
         else -> palette.actionInk
     }
     Box(
@@ -117,6 +122,7 @@ fun CittaPrimaryButton(
             .defaultMinSize(minHeight = 44.dp)
             .clip(ControlShape)
             .background(bg)
+            .border(1.dp, border, ControlShape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 11.dp),
     ) {
@@ -130,7 +136,7 @@ fun CittaPrimaryButton(
     }
 }
 
-/** Quiet flat 1dp-bordered secondary button. */
+/** Receding flat secondary button on canvas with subtle 1dp rule. */
 @Composable
 fun CittaSecondaryButton(
     text: String,
@@ -140,18 +146,18 @@ fun CittaSecondaryButton(
     destructive: Boolean = false,
 ) {
     val palette = LocalCittaPalette.current
-    val borderColor = if (destructive) palette.danger.copy(alpha = 0.6f) else palette.borderStrong
+    val borderColor = if (destructive) palette.danger.copy(alpha = 0.55f) else palette.border
     val textColor = when {
         !enabled -> palette.inkMuted
         destructive -> palette.danger
-        else -> palette.inkPrimary
+        else -> palette.inkSecondary
     }
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .defaultMinSize(minHeight = 44.dp)
             .clip(ControlShape)
-            .background(palette.surface)
+            .background(Color.Transparent)
             .border(1.dp, borderColor, ControlShape)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 11.dp),
@@ -160,7 +166,7 @@ fun CittaSecondaryButton(
             text = text,
             color = textColor,
             fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.Normal,
             textAlign = TextAlign.Center,
         )
     }
@@ -293,8 +299,13 @@ fun CittaToggle(
         tween(160),
         label = "toggle-track",
     )
+    val trackBorder by animateColorAsState(
+        if (checked) palette.accent else palette.borderStrong,
+        tween(160),
+        label = "toggle-border",
+    )
     val thumbColor by animateColorAsState(
-        if (checked) palette.actionInk else palette.inkMuted,
+        if (checked) palette.accent else palette.inkMuted,
         tween(160),
         label = "toggle-thumb",
     )
@@ -310,7 +321,7 @@ fun CittaToggle(
             .size(width = 42.dp, height = 24.dp)
             .clip(CircleShape)
             .background(trackBg)
-            .border(1.dp, if (checked) palette.actionBg else palette.borderStrong, CircleShape)
+            .border(1.dp, trackBorder, CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
