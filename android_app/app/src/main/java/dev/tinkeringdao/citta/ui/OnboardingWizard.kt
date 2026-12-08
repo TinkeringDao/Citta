@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,22 +62,42 @@ fun OnboardingWizard(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 18.dp),
     ) {
-        // Minimal brand lockup
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CittaBrandMark(size = 34.dp, animate = true)
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-                Text(
-                    text = "citta",
-                    color = palette.inkPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.5).sp,
-                )
-                Text(
-                    text = "never forget your mind",
-                    color = palette.inkMuted,
-                    fontSize = 12.sp,
+        // Minimal brand lockup + instant theme preview switcher
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CittaBrandMark(size = 34.dp, animate = true)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = "citta",
+                        color = palette.inkPrimary,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.5).sp,
+                    )
+                    Text(
+                        text = "never forget your mind",
+                        color = palette.inkMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable { vm.cycleTheme() },
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Palette,
+                    contentDescription = "Switch theme",
+                    tint = palette.inkSecondary,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -335,30 +356,36 @@ fun OnboardingWizard(
 
         Spacer(Modifier.height(24.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (state.onboardingStep > 0) {
+        if (state.onboardingStep > 0) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 CittaSecondaryButton(
                     text = "Back",
                     onClick = { vm.setOnboardingStep(state.onboardingStep - 1) },
                     modifier = Modifier.weight(1f),
                 )
+                if (state.onboardingStep < stepTitles.lastIndex) {
+                    CittaPrimaryButton(
+                        text = "Continue",
+                        onClick = { vm.setOnboardingStep(state.onboardingStep + 1) },
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    CittaPrimaryButton(
+                        text = "Finish setup",
+                        onClick = { vm.finishOnboarding() },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
-            if (state.onboardingStep < stepTitles.lastIndex) {
-                CittaPrimaryButton(
-                    text = "Continue",
-                    onClick = { vm.setOnboardingStep(state.onboardingStep + 1) },
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                CittaPrimaryButton(
-                    text = "Finish setup",
-                    onClick = { vm.finishOnboarding() },
-                    modifier = Modifier.weight(1f),
-                )
-            }
+        } else {
+            CittaSecondaryButton(
+                text = "Preview remaining setup steps",
+                onClick = { vm.setOnboardingStep(1) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
