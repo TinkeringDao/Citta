@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 ARG LLAMA_BASE_IMAGE=ghcr.io/ggml-org/llama.cpp:server
 
 FROM ${LLAMA_BASE_IMAGE} AS llama_bin
