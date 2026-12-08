@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -36,8 +37,9 @@ CIDR_EXEMPT_PREFIXES = (
 
 
 def main() -> int:
+    git_bin = shutil.which("git") or "/usr/bin/git"
     res = subprocess.run(
-        ["git", "ls-files", "-z"],
+        [git_bin, "ls-files", "-z"],
         cwd=ROOT,
         capture_output=True,
         check=True,

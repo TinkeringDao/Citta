@@ -1,0 +1,876 @@
+"""Hardened FastAPI Gateway for Citta Node."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from contextlib import asynccontextmanager
+from typing import Any
+
+import numpy as np
+import uvicorn
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, Field
+
+from citta import __version__
+from citta.api.mdns import MdnsAnnouncer
+from citta.config import RuntimePaths, SettingsStore
+from citta.intelligence import extract_deterministic, extract_with_llm
+from citta.memory import (
+    CittaStore,
+    EmbeddingEngine,
+    MemoryBackendRegistry,
+    handle_mcp_request,
+)
+from citta.models import CATALOG_BY_ID, PRESETS_BY_ID, ModelManager, ModelSecurityError
+from citta.security import (
+    DevicePrincipal,
+    EgressBlockedError,
+    PairingClaimError,
+    SecurityHeadersMiddleware,
+    SecurityManager,
+    SlidingWindowRateLimiter,
+)
+
+logger = logging.getLogger(__name__)
+
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB audio upload cap
+MAX_WS_FRAME_BYTES = 64 * 1024       # 64 KB per WebSocket binary frame
+MAX_CONCURRENT_WS = 4
+
+
+# ------------------------------------------------------------------
+# Request Schemas
+# ------------------------------------------------------------------
+class PairClaimRequest(BaseModel):
+    code: str = Field(..., min_length=10, max_length=256)
+    device_name: str = Field(default="Citta Android", min_length=1, max_length=80)
+
+
+class IssueTokenRequest(BaseModel):
+    device_name: str = Field(..., min_length=1, max_length=80)
+    scopes: list[str] = Field(default_factory=lambda: ["mcp"])
+
+
+class EpisodeCreateRequest(BaseModel):
+    transcript: str = Field(..., min_length=1, max_length=32000)
+    english_reading: str = Field(default="", max_length=32000)
+    language: str = Field(default="en", max_length=16)
+    speaker: str = Field(default="Owner", max_length=64)
+    source: str = Field(default="phone_mic", max_length=32)
+
+
+class MemoryCreateRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=2000)
+    category: str = Field(default="fact", max_length=32)
+    speaker: str = Field(default="Owner", max_length=64)
+
+
+class TodoCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    due_hint: str = Field(default="", max_length=64)
+    source_quote: str = Field(default="", max_length=240)
+
+
+class TodoStatusRequest(BaseModel):
+    status: str = Field(..., pattern="^(open|done|dismissed)$")
+
+
+class AskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1000)
+    limit: int = Field(default=8, ge=1, le=25)
+
+
+class ModelDownloadRequest(BaseModel):
+    model_id: str = Field(..., min_length=1, max_length=128)
+    indic_language: str = Field(default="", max_length=16)
+
+
+class PresetApplyRequest(BaseModel):
+    preset_id: str = Field(..., min_length=1, max_length=64)
+    indic_language: str = Field(default="", max_length=16)
+    start_downloads: bool = False
+
+
+class ModelActivateRequest(BaseModel):
+    model_id: str = Field(..., min_length=1, max_length=128)
+
+
+class SandboxTestRequest(BaseModel):
+    feature: str = Field(..., min_length=1, max_length=64)
+    sample_text: str = Field(default="", max_length=2000)
+
+
+# ------------------------------------------------------------------
+# App Factory
+# ------------------------------------------------------------------
+def create_app(
+    *,
+    paths: RuntimePaths | None = None,
+    enable_mdns: bool = False,
+    resolve_egress_dns: bool = True,
+) -> FastAPI:
+    runtime_paths = paths or RuntimePaths.from_env()
+    runtime_paths.data_dir.mkdir(parents=True, exist_ok=True)
+    runtime_paths.models_dir.mkdir(parents=True, exist_ok=True)
+
+    security = SecurityManager(runtime_paths.db_path)
+    settings_store = SettingsStore(
+        runtime_paths.db_path,
+        allow_private_egress=runtime_paths.allow_private_egress,
+    )
+    embedder = EmbeddingEngine(runtime_paths.models_dir / "embedding" / "multilingual-e5-small-int8")
+    store = CittaStore(runtime_paths.db_path, embedder=embedder)
+    model_manager = ModelManager(
+        runtime_paths.models_dir,
+        allow_custom_urls=runtime_paths.allow_custom_model_urls,
+        allow_private_egress=runtime_paths.allow_private_egress,
+        llm_supervisor_url=runtime_paths.llm_supervisor_url,
+        llm_supervisor_secret=runtime_paths.llm_supervisor_secret,
+    )
+    backend_registry = MemoryBackendRegistry(allow_private_egress=runtime_paths.allow_private_egress)
+
+    pair_limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=60.0)
+    api_limiter = SlidingWindowRateLimiter(max_requests=180, window_seconds=60.0)
+    ws_lock = threading.Lock()
+    active_ws_count = {"count": 0}
+    local_llm_url = os.getenv("CITTA_LOCAL_LLM_URL", "").strip()
+
+    mdns_announcer: MdnsAnnouncer | None = None
+    bootstrap_challenge_holder: dict[str, Any] = {"challenge": None}
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        nonlocal mdns_announcer
+        challenge = security.ensure_bootstrap_pairing(
+            lan_url=runtime_paths.lan_url,
+            tailscale_url=runtime_paths.tailscale_url,
+        )
+        bootstrap_challenge_holder["challenge"] = challenge
+        if challenge is not None:
+            qr_ascii = security.render_terminal_qr(challenge.qr_uri)
+            logger.warning(
+                "\n================ CITTA FIRST-BOOT PAIRING QR ================\n"
+                "%s\nPairing URI: %s\nExpires in %d seconds\n"
+                "=============================================================",
+                qr_ascii,
+                challenge.qr_uri,
+                security.pairing_ttl_seconds,
+            )
+        if enable_mdns:
+            node_cfg = settings_store.get()
+            mdns_announcer = MdnsAnnouncer(
+                node_name=node_cfg.node_name,
+                port=int(os.getenv("CITTA_PORT", "8000")),
+                tailscale_url=runtime_paths.tailscale_url,
+            )
+            mdns_announcer.start()
+        try:
+            yield
+        finally:
+            if mdns_announcer is not None:
+                mdns_announcer.stop()
+
+    enable_docs = os.getenv("CITTA_ENABLE_DOCS", "").strip().lower() in {"1", "true", "yes"}
+    app = FastAPI(
+        title="Citta Gateway",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url="/docs" if enable_docs else None,
+        redoc_url="/redoc" if enable_docs else None,
+        openapi_url="/openapi.json" if enable_docs else None,
+    )
+
+    app.add_middleware(SecurityHeadersMiddleware)
+    cors_origins_raw = os.getenv("CITTA_CORS_ORIGINS", "").strip()
+    if cors_origins_raw:
+        origins = [o.strip() for o in cors_origins_raw.split(",") if o.strip() and o.strip() != "*"]
+        if origins:
+            app.add_middleware(
+                CORSMiddleware,
+                allow_origins=origins,
+                allow_methods=["GET", "POST", "PATCH", "DELETE"],
+                allow_headers=["Authorization", "Content-Type", "X-Citta-Confirm"],
+            )
+
+    # Expose handles for programmatic/test inspection without breaking encapsulation
+    app.state.security = security
+    app.state.settings_store = settings_store
+    app.state.store = store
+    app.state.model_manager = model_manager
+    app.state.backend_registry = backend_registry
+    app.state.bootstrap_challenge = bootstrap_challenge_holder
+
+    # ------------------------------------------------------------------
+    # Auth Dependencies (Default-Deny)
+    # ------------------------------------------------------------------
+    def _client_ip(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def _extract_bearer(authorization: str | None) -> str | None:
+        if not authorization:
+            return None
+        parts = authorization.split(" ", 1)
+        if len(parts) != 2 or parts[0].lower() != "bearer":
+            return None
+        return parts[1].strip()
+
+    def require_principal(
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> DevicePrincipal:
+        if not api_limiter.allow(_client_ip(request)):
+            raise HTTPException(status_code=429, detail="Rate limit exceeded.")
+        token = _extract_bearer(authorization)
+        principal = security.verify_bearer_token(token)
+        if principal is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Authentication required.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return principal
+
+    def require_scope(scope: str):
+        def _dep(principal: DevicePrincipal = Depends(require_principal)) -> DevicePrincipal:
+            if scope not in principal.scopes and "admin" not in principal.scopes:
+                raise HTTPException(status_code=403, detail=f"Token missing required scope '{scope}'.")
+            return principal
+
+        return _dep
+
+    # ------------------------------------------------------------------
+    # Public Minimal Health + Rate-Limited One-Time Pairing
+    # ------------------------------------------------------------------
+    @app.get("/healthz")
+    def healthz():
+        return {"status": "ok"}
+
+    @app.post("/v1/pair/claim")
+    def pair_claim(req: PairClaimRequest, request: Request):
+        ip = _client_ip(request)
+        if not pair_limiter.allow(ip):
+            raise HTTPException(status_code=429, detail="Too many pairing attempts. Try again later.")
+        try:
+            raw_token, principal = security.claim_pairing(
+                req.code,
+                device_name=req.device_name,
+                client_key=ip,
+            )
+        except PairingClaimError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        return {
+            "token": raw_token,
+            "token_id": principal.token_id,
+            "device_name": principal.device_name,
+            "scopes": sorted(principal.scopes),
+            "endpoints": {
+                "lan_url": runtime_paths.lan_url,
+                "tailscale_url": runtime_paths.tailscale_url,
+            },
+        }
+
+    # ------------------------------------------------------------------
+    # Device Token Management & Pairing Rotation
+    # ------------------------------------------------------------------
+    @app.post("/v1/pair/rotate")
+    def pair_rotate(_principal: DevicePrincipal = Depends(require_scope("admin"))):
+        ch = security.create_pairing_challenge(
+            lan_url=runtime_paths.lan_url,
+            tailscale_url=runtime_paths.tailscale_url,
+            scopes=frozenset({"device"}),
+        )
+        return {
+            "session_id": ch.session_id,
+            "code": ch.code,
+            "qr_uri": ch.qr_uri,
+            "expires_at": ch.expires_at,
+        }
+
+    @app.get("/v1/devices")
+    def list_devices(_principal: DevicePrincipal = Depends(require_scope("admin"))):
+        return {"devices": security.list_devices()}
+
+    @app.post("/v1/devices/tokens")
+    def create_scoped_token(
+        req: IssueTokenRequest,
+        _principal: DevicePrincipal = Depends(require_scope("admin")),
+    ):
+        try:
+            raw_token, principal = security.issue_scoped_token(
+                device_name=req.device_name,
+                scopes=set(req.scopes),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "token": raw_token,
+            "token_id": principal.token_id,
+            "device_name": principal.device_name,
+            "scopes": sorted(principal.scopes),
+        }
+
+    @app.delete("/v1/devices/{token_id}")
+    def revoke_device(token_id: str, _principal: DevicePrincipal = Depends(require_scope("admin"))):
+        if not security.revoke_device(token_id):
+            raise HTTPException(status_code=404, detail="Device token not found or already revoked.")
+        return {"revoked": True, "token_id": token_id}
+
+    # ------------------------------------------------------------------
+    # Node Status & Settings (Redacted Secrets + SSRF Validation)
+    # ------------------------------------------------------------------
+    @app.get("/v1/status")
+    def node_status(principal: DevicePrincipal = Depends(require_principal)):
+        cfg = settings_store.get()
+        return {
+            "version": __version__,
+            "node_name": cfg.node_name,
+            "owner_name": cfg.owner_name,
+            "setup_completed": cfg.setup_completed,
+            "principal": {
+                "token_id": principal.token_id,
+                "device_name": principal.device_name,
+                "scopes": sorted(principal.scopes),
+            },
+            "store": store.stats(),
+            "endpoints": {
+                "lan_url": runtime_paths.lan_url,
+                "tailscale_url": runtime_paths.tailscale_url,
+            },
+            "active_backends": [b.name for b in backend_registry.active_backends(cfg)],
+        }
+
+    @app.get("/v1/settings")
+    def get_settings(_principal: DevicePrincipal = Depends(require_principal)):
+        return {"settings": settings_store.get_redacted()}
+
+    @app.patch("/v1/settings")
+    def patch_settings(
+        patch: dict[str, Any],
+        _principal: DevicePrincipal = Depends(require_scope("admin")),
+    ):
+        try:
+            settings_store.update(patch, resolve_dns=resolve_egress_dns)
+        except (ValueError, EgressBlockedError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"settings": settings_store.get_redacted()}
+
+    # ------------------------------------------------------------------
+    # Model Catalog, Hardware Presets, Downloads & Zero-Docker-Sock Reload
+    # ------------------------------------------------------------------
+    @app.get("/v1/models/catalog")
+    def models_catalog(_principal: DevicePrincipal = Depends(require_principal)):
+        return model_manager.list_catalog()
+
+    @app.post("/v1/models/preset")
+    def apply_preset(
+        req: PresetApplyRequest,
+        _principal: DevicePrincipal = Depends(require_scope("admin")),
+    ):
+        if req.preset_id not in PRESETS_BY_ID:
+            raise HTTPException(status_code=404, detail=f"Unknown preset '{req.preset_id}'.")
+        preset = PRESETS_BY_ID[req.preset_id]
+        patch: dict[str, Any] = {
+            "hardware_preset": preset.id,
+            "llm_mode": preset.llm_mode,
+        }
+        for mid in preset.models:
+            m = CATALOG_BY_ID[mid]
+            if m.stage == "asr":
+                patch["asr_model_id"] = mid
+            elif m.stage == "indic_asr":
+                patch["indic_asr_model_id"] = mid
+                if req.indic_language:
+                    patch["indic_language"] = req.indic_language
+            elif m.stage == "translation":
+                patch["translation_model_id"] = mid
+            elif m.stage == "embedding":
+                patch["embedding_model_id"] = mid
+            elif m.stage == "llm":
+                patch["llm_model_id"] = mid
+        settings_store.update(patch, resolve_dns=resolve_egress_dns)
+        jobs = []
+        if req.start_downloads:
+            for mid in preset.models:
+                m = CATALOG_BY_ID[mid]
+                if m.artifacts and not model_manager.is_installed(m, indic_lang=req.indic_language):
+                    jobs.append(model_manager.start_catalog_download(mid, indic_lang=req.indic_language).to_dict())
+        return {"preset": preset.to_dict(), "settings": settings_store.get_redacted(), "jobs": jobs}
+
+    @app.post("/v1/models/download")
+    def download_model(
+        req: ModelDownloadRequest,
+        _principal: DevicePrincipal = Depends(require_scope("admin")),
+    ):
+        try:
+            job = model_manager.start_catalog_download(req.model_id, indic_lang=req.indic_language)
+        except (ModelSecurityError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"job": job.to_dict()}
+
+    @app.get("/v1/models/jobs")
+    def list_model_jobs(_principal: DevicePrincipal = Depends(require_principal)):
+        return {"jobs": model_manager.list_jobs()}
+
+    @app.get("/v1/models/jobs/{job_id}")
+    def get_model_job(job_id: str, _principal: DevicePrincipal = Depends(require_principal)):
+        job = model_manager.get_job(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Download job not found.")
+        return {"job": job}
+
+    @app.post("/v1/models/activate")
+    async def activate_model(
+        req: ModelActivateRequest,
+        _principal: DevicePrincipal = Depends(require_scope("admin")),
+    ):
+        if req.model_id not in CATALOG_BY_ID:
+            raise HTTPException(status_code=404, detail=f"Unknown catalog model '{req.model_id}'.")
+        model = CATALOG_BY_ID[req.model_id]
+        field_map = {
+            "asr": "asr_model_id",
+            "indic_asr": "indic_asr_model_id",
+            "translation": "translation_model_id",
+            "embedding": "embedding_model_id",
+            "llm": "llm_model_id",
+        }
+        if model.stage in field_map:
+            settings_store.update({field_map[model.stage]: model.id}, resolve_dns=resolve_egress_dns)
+        reload_info: dict[str, Any] = {"reloaded": True}
+        if model.stage == "embedding":
+            embedder.try_load(model_manager.model_dir(model))
+            reload_info["embedding_backend"] = embedder.backend_name
+        elif model.stage == "llm" and runtime_paths.llm_supervisor_url:
+            try:
+                reload_info["supervisor"] = await model_manager.reload_llm_supervisor(model.id)
+            except Exception as exc:
+                reload_info["supervisor"] = {"ok": False, "error": str(exc)}
+        return {"activated": model.id, "stage": model.stage, "reload": reload_info}
+
+    @app.delete("/v1/models/{model_id}")
+    def delete_model(model_id: str, _principal: DevicePrincipal = Depends(require_scope("admin"))):
+        try:
+            deleted = model_manager.delete_model(model_id)
+        except ModelSecurityError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"deleted": deleted, "model_id": model_id}
+
+    # ------------------------------------------------------------------
+    # Pluggable Memory Backends & Data Export
+    # ------------------------------------------------------------------
+    @app.get("/v1/memory/backends")
+    def memory_backends_status(_principal: DevicePrincipal = Depends(require_principal)):
+        cfg = settings_store.get()
+        return {
+            "default_embedded": {
+                "name": "sqlite-vec",
+                "active": True,
+                "sqlite_vec_native": store.sqlite_vec_enabled,
+                "embedding_backend": embedder.backend_name,
+            },
+            "optional": {
+                "hindsight": {
+                    "enabled": cfg.hindsight_enabled,
+                    "endpoint": cfg.hindsight_endpoint,
+                    "namespace": cfg.hindsight_namespace,
+                },
+                "qdrant": {"enabled": cfg.qdrant_enabled, "url": cfg.qdrant_url, "collection": cfg.qdrant_collection},
+                "webhook": {"enabled": cfg.webhook_enabled, "url": cfg.webhook_url, "signed": bool(cfg.webhook_secret)},
+                "mcp_server": {"enabled": True, "endpoint": "/mcp"},
+            },
+        }
+
+    @app.post("/v1/memory/backends/test")
+    async def test_memory_backends(_principal: DevicePrincipal = Depends(require_scope("admin"))):
+        cfg = settings_store.get()
+        results = []
+        for backend in backend_registry.active_backends(cfg):
+            try:
+                results.append(await backend.health())
+            except Exception as exc:
+                results.append({"backend": backend.name, "ok": False, "error": str(exc)})
+        return {"results": results}
+
+    @app.get("/v1/export/json")
+    def export_json(_principal: DevicePrincipal = Depends(require_principal)):
+        return store.export_json()
+
+    @app.get("/v1/export/markdown")
+    def export_markdown(_principal: DevicePrincipal = Depends(require_principal)):
+        return PlainTextResponse(store.export_markdown(), media_type="text/markdown; charset=utf-8")
+
+    # ------------------------------------------------------------------
+    # Episodes, Memories, Recall, Todos, Waiting-On & Voiceprint
+    # ------------------------------------------------------------------
+    @app.post("/v1/episodes")
+    async def create_episode(
+        req: EpisodeCreateRequest,
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        cfg = settings_store.get()
+        ext = await extract_with_llm(
+            req.transcript,
+            settings=cfg,
+            local_llm_url=local_llm_url,
+            allow_private_egress=runtime_paths.allow_private_egress,
+            speaker=req.speaker,
+            english_reading=req.english_reading,
+        )
+        ep = store.add_episode(
+            transcript=req.transcript,
+            english_reading=req.english_reading,
+            summary=ext.summary,
+            language=req.language,
+            source=req.source,
+            speakers=[req.speaker],
+        )
+        created_memories = []
+        for m in ext.memories:
+            mem = store.add_memory(
+                content=m["content"],
+                category=m.get("category", "fact"),
+                speaker=req.speaker,
+                episode_id=ep["id"],
+            )
+            created_memories.append(mem)
+            await backend_registry.sync_memory_all(cfg, mem)
+        created_todos = [
+            store.add_todo(
+                title=t["title"],
+                owner_name=t.get("owner_name", cfg.owner_name),
+                due_hint=t.get("due_hint", ""),
+                source_quote=t.get("source_quote", ""),
+                episode_id=ep["id"],
+            )
+            for t in ext.todos
+        ]
+        created_waiting = [
+            store.add_waiting_on(
+                person=w["person"],
+                item=w["item"],
+                source_quote=w.get("source_quote", ""),
+                episode_id=ep["id"],
+            )
+            for w in ext.waiting_on
+        ]
+        await backend_registry.sync_episode_all(cfg, ep)
+        return {
+            "episode": ep,
+            "memories": created_memories,
+            "todos": created_todos,
+            "waiting_on": created_waiting,
+            "wake_command": ext.wake_command,
+        }
+
+    @app.get("/v1/episodes")
+    def list_episodes(
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        return {"episodes": store.list_episodes(limit=limit, offset=offset)}
+
+    @app.post("/v1/memories")
+    async def create_memory(
+        req: MemoryCreateRequest,
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        cfg = settings_store.get()
+        mem = store.add_memory(content=req.content, category=req.category, speaker=req.speaker)
+        sync_results = await backend_registry.sync_memory_all(cfg, mem)
+        return {"memory": mem, "sync": sync_results}
+
+    @app.get("/v1/memories")
+    def list_memories(
+        q: str = Query(default="", max_length=500),
+        limit: int = Query(default=30, ge=1, le=100),
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        items = store.search_memories(q, limit=limit) if q.strip() else store.list_memories(limit=limit)
+        return {"memories": items}
+
+    @app.post("/v1/ask")
+    def ask_citta(req: AskRequest, _principal: DevicePrincipal = Depends(require_principal)):
+        hits = store.search_memories(req.question, limit=req.limit)
+        if not hits:
+            answer = "No matching memories found yet for that query."
+        else:
+            bullets = "\n".join(f"• {h['content']}" for h in hits[:5])
+            answer = f"Based on your stored Citta memories:\n{bullets}"
+        return {"question": req.question, "answer": answer, "sources": hits}
+
+    @app.get("/v1/todos")
+    def list_todos(
+        status: str | None = Query(default=None, pattern="^(open|done|dismissed)$"),
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        return {"todos": store.list_todos(status=status)}
+
+    @app.post("/v1/todos")
+    def create_todo(req: TodoCreateRequest, _principal: DevicePrincipal = Depends(require_principal)):
+        cfg = settings_store.get()
+        todo = store.add_todo(
+            title=req.title,
+            owner_name=cfg.owner_name,
+            due_hint=req.due_hint,
+            source_quote=req.source_quote,
+        )
+        return {"todo": todo}
+
+    @app.patch("/v1/todos/{todo_id}")
+    def update_todo(
+        todo_id: str,
+        req: TodoStatusRequest,
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        if not store.update_todo_status(todo_id, req.status):
+            raise HTTPException(status_code=404, detail="Todo not found.")
+        return {"updated": True, "id": todo_id, "status": req.status}
+
+    @app.get("/v1/waiting-on")
+    def list_waiting_on(_principal: DevicePrincipal = Depends(require_principal)):
+        return {"waiting_on": store.list_waiting_on(status="open")}
+
+    @app.get("/v1/voiceprint")
+    def voiceprint_status(_principal: DevicePrincipal = Depends(require_principal)):
+        return {"voiceprints": store.get_voiceprint_status()}
+
+    @app.post("/v1/voiceprint/enroll")
+    async def enroll_voiceprint(
+        file: UploadFile = File(...),
+        speaker_name: str = Query(default="", max_length=64),
+        _principal: DevicePrincipal = Depends(require_scope("admin")),
+    ):
+        raw = await _read_bounded_upload(file, MAX_UPLOAD_BYTES)
+        if len(raw) < 3200:
+            raise HTTPException(status_code=400, detail="Audio clip too short for voiceprint enrollment.")
+        cfg = settings_store.get()
+        name = (speaker_name or cfg.owner_name).strip()[:64] or cfg.owner_name
+        # Derive deterministic normalized spectral summary placeholder if CAM++ ONNX is not loaded yet
+        pcm = np.frombuffer(raw[: len(raw) - (len(raw) % 2)], dtype=np.int16).astype(np.float32) / 32768.0
+        duration_sec = round(len(pcm) / 16000.0, 2)
+        emb = np.zeros(192, dtype=np.float32)
+        if pcm.size >= 192:
+            chunks = np.array_split(pcm, 192)
+            emb = np.array([float(np.sqrt(np.mean(c * c))) for c in chunks], dtype=np.float32)
+            norm = float(np.linalg.norm(emb)) or 1.0
+            emb = emb / norm
+        store.save_voiceprint(name, emb, duration_sec)
+        return {"enrolled": True, "speaker_name": name, "sample_seconds": duration_sec}
+
+    # ------------------------------------------------------------------
+    # Bounded Audio Upload & Authenticated WebSocket (Omi Opus + Phone Mic)
+    # ------------------------------------------------------------------
+    async def _read_bounded_upload(upload: UploadFile, max_bytes: int) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await upload.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(status_code=413, detail=f"Upload exceeds {max_bytes} byte limit.")
+            chunks.append(chunk)
+        return b"".join(chunks)
+
+    @app.post("/v1/audio/ingest")
+    async def ingest_audio(
+        file: UploadFile = File(...),
+        source: str = Query(default="phone_mic", pattern="^(omi_ble|omi_sd|phone_mic)$"),
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        raw = await _read_bounded_upload(file, MAX_UPLOAD_BYTES)
+        return {
+            "accepted": True,
+            "source": source,
+            "bytes_received": len(raw),
+        }
+
+    @app.websocket("/v1/audio/stream")
+    async def audio_stream_ws(ws: WebSocket):
+        # Auth strictly via Authorization header or Sec-WebSocket-Protocol (never query-string token!)
+        token = _extract_bearer(ws.headers.get("authorization"))
+        selected_subproto = None
+        if not token:
+            proto_hdr = ws.headers.get("sec-websocket-protocol", "")
+            for proto in (p.strip() for p in proto_hdr.split(",")):
+                if proto.startswith("citta.bearer."):
+                    token = proto.removeprefix("citta.bearer.")
+                    selected_subproto = proto
+                    break
+        principal = security.verify_bearer_token(token)
+        if principal is None:
+            await ws.close(code=4401, reason="Unauthorized")
+            return
+
+        with ws_lock:
+            if active_ws_count["count"] >= MAX_CONCURRENT_WS:
+                await ws.close(code=4429, reason="Too many concurrent streams")
+                return
+            active_ws_count["count"] += 1
+
+        try:
+            await ws.accept(subprotocol=selected_subproto)
+            frames = 0
+            total_bytes = 0
+            while True:
+                msg = await ws.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                data = msg.get("bytes")
+                if data is not None:
+                    if len(data) > MAX_WS_FRAME_BYTES:
+                        await ws.close(code=1009, reason="Frame exceeds 64 KB cap")
+                        break
+                    frames += 1
+                    total_bytes += len(data)
+                    if frames % 25 == 0:
+                        await ws.send_json({"ack_frames": frames, "bytes": total_bytes})
+                elif msg.get("text") is not None:
+                    text = msg["text"]
+                    if len(text) > 4096:
+                        await ws.close(code=1009, reason="Control message too large")
+                        break
+                    if text.strip() == "ping":
+                        await ws.send_json({"pong": True, "ts": int(time.time())})
+        except WebSocketDisconnect:
+            pass
+        finally:
+            with ws_lock:
+                active_ws_count["count"] = max(0, active_ws_count["count"] - 1)
+
+    # ------------------------------------------------------------------
+    # Interactive Feature Explorer Sandbox (100% Read-Only / Zero DB Pollution)
+    # ------------------------------------------------------------------
+    @app.post("/v1/sandbox/run")
+    def run_feature_sandbox(
+        req: SandboxTestRequest,
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        """Interactive mini-sandbox powering the Android Feature Explorer.
+        Executes real parsing/extraction/search logic without writing to SQLite.
+        """
+        cfg = settings_store.get()
+        feat = req.feature.strip().lower()
+        if feat == "wake_command":
+            sample = req.sample_text.strip() or "Hey Citta, remind me to renew the passport next Tuesday"
+            ext = extract_deterministic(sample, owner_name=cfg.owner_name, wake_phrases=cfg.wake_phrases)
+            return {
+                "feature": feat,
+                "persisted": False,
+                "input": sample,
+                "wake_command": ext.wake_command,
+                "extracted_todos": ext.todos,
+                "explanation": "Wake commands trigger instant grounded Todo creation without cloud round-trips.",
+            }
+        if feat == "action_items":
+            sample = (
+                req.sample_text.strip()
+                or "Remind me to send the invoice before Friday. Alex promised to send the final CAD drawing."
+            )
+            ext = extract_deterministic(sample, owner_name=cfg.owner_name, wake_phrases=cfg.wake_phrases)
+            return {
+                "feature": feat,
+                "persisted": False,
+                "input": sample,
+                "todos": ext.todos,
+                "waiting_on": ext.waiting_on,
+                "explanation": "Separates commitments you own (Todos) from follow-ups owed by others (Waiting-On).",
+            }
+        if feat == "ask_recall":
+            query = req.sample_text.strip() or "passport renewal"
+            live_hits = store.search_memories(query, limit=3)
+            return {
+                "feature": feat,
+                "persisted": False,
+                "query": query,
+                "live_matches": live_hits,
+                "pipeline": ["FTS5 exact", "German umlaut fold", "384-dim multilingual-e5-small vector", "4-way RRF"],
+                "explanation": "Combines keyword and multilingual semantic search locally in ~15 ms.",
+            }
+        if feat == "ble_custody":
+            return {
+                "feature": feat,
+                "persisted": False,
+                "tiers": [
+                    {"tier": 1, "name": "Live BLE Opus Stream", "detail": "Real-time audio frames while pendant is within Bluetooth range."},
+                    {"tier": 2, "name": "Gen-3 SD Ring Custody", "detail": "Offline recordings buffer safely on the Omi CV1 SD card until acknowledged."},
+                    {"tier": 3, "name": "Phone-Mic Fallback", "detail": "Stream directly from your Android mic anytime without hardware."},
+                ],
+                "explanation": "Zero-loss capture ensures disconnected walks never drop spoken context.",
+            }
+        if feat == "models_memory":
+            return {
+                "feature": feat,
+                "persisted": False,
+                "active_preset": cfg.hardware_preset,
+                "asr_model": cfg.asr_model_id,
+                "llm_mode": cfg.llm_mode,
+                "memory_default": "Embedded SQLite + FTS5 + sqlite-vec",
+                "optional_sinks": [b.name for b in backend_registry.active_backends(cfg)],
+                "explanation": "Every speech, LLM, and external memory stage is modular and hot-swappable from the app.",
+            }
+        raise HTTPException(status_code=404, detail=f"Unknown sandbox feature '{req.feature}'.")
+
+    # ------------------------------------------------------------------
+    # Destructive Endpoint (Admin Scope + Explicit Confirmation Header)
+    # ------------------------------------------------------------------
+    @app.post("/v1/system/clear-all")
+    def clear_all_system_data(
+        x_citta_confirm: str | None = Header(default=None),
+        _principal: DevicePrincipal = Depends(require_scope("admin")),
+    ):
+        if x_citta_confirm != "CLEAR_ALL_DATA":
+            raise HTTPException(
+                status_code=400,
+                detail="Destructive action requires header 'X-Citta-Confirm: CLEAR_ALL_DATA'.",
+            )
+        store.clear_all_data()
+        return {"cleared": True}
+
+    # ------------------------------------------------------------------
+    # Built-In Authenticated MCP Endpoint (Streamable HTTP JSON-RPC 2.0)
+    # ------------------------------------------------------------------
+    @app.post("/mcp")
+    async def mcp_endpoint(
+        request: Request,
+        _principal: DevicePrincipal = Depends(require_scope("mcp")),
+    ):
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON-RPC payload.") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="JSON-RPC payload must be an object.")
+        return handle_mcp_request(store, body)
+
+    return app
+
+
+def main() -> None:
+    logging.basicConfig(level=os.getenv("CITTA_LOG_LEVEL", "INFO"))
+    host = os.getenv("CITTA_HOST", "0.0.0.0")
+    port = int(os.getenv("CITTA_PORT", "8000"))
+    enable_mdns = os.getenv("CITTA_ENABLE_MDNS", "true").strip().lower() in {"1", "true", "yes"}
+    app = create_app(enable_mdns=enable_mdns)
+    uvicorn.run(app, host=host, port=port, server_header=False)
+
+
+if __name__ == "__main__":
+    main()

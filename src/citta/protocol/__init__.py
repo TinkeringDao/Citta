@@ -1,0 +1,57 @@
+"""Clean-room Omi CV1 BLE GATT and Gen-3 SD Ring Custody protocol helpers."""
+
+from citta.protocol.gatt_spec import (
+    AUDIO_CODEC_UUID,
+    AUDIO_DATA_STREAM_UUID,
+    AUDIO_SERVICE_UUID,
+    BATTERY_LEVEL_UUID,
+    BUTTON_SERVICE_UUID,
+    BUTTON_TRIGGER_UUID,
+    CHARGING_STATE_UUID,
+    HAPTIC_PLAY_UUID,
+    HAPTIC_SERVICE_UUID,
+    STORAGE_DATA_CTRL_UUID,
+    STORAGE_SERVICE_UUID,
+    STORAGE_STATUS_UUID,
+    ButtonEvent,
+    HapticPulse,
+    parse_button_event,
+    parse_telemetry_uptime_sec,
+)
+from citta.protocol.packet_assembler import AssembledOpusFrame, OmiPacketAssembler, RetroactiveRingBuffer
+from citta.protocol.ring_custody import (
+    ProtocolVersionError,
+    RingInfo,
+    UnpackedRingRecord,
+    build_custody_enable_cmd,
+    build_ring_info_cmd,
+    parse_ring_info,
+)
+
+__all__ = [
+    "AUDIO_CODEC_UUID",
+    "AUDIO_DATA_STREAM_UUID",
+    "AUDIO_SERVICE_UUID",
+    "AssembledOpusFrame",
+    "BATTERY_LEVEL_UUID",
+    "BUTTON_SERVICE_UUID",
+    "BUTTON_TRIGGER_UUID",
+    "ButtonEvent",
+    "CHARGING_STATE_UUID",
+    "HAPTIC_PLAY_UUID",
+    "HAPTIC_SERVICE_UUID",
+    "HapticPulse",
+    "OmiPacketAssembler",
+    "ProtocolVersionError",
+    "RetroactiveRingBuffer",
+    "RingInfo",
+    "STORAGE_DATA_CTRL_UUID",
+    "STORAGE_SERVICE_UUID",
+    "STORAGE_STATUS_UUID",
+    "UnpackedRingRecord",
+    "build_custody_enable_cmd",
+    "build_ring_info_cmd",
+    "parse_button_event",
+    "parse_ring_info",
+    "parse_telemetry_uptime_sec",
+]
