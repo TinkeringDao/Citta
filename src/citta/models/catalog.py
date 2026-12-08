@@ -389,8 +389,12 @@ def _detect_total_ram_gb() -> float:
             pages = os.sysconf("SC_PHYS_PAGES")
             page_size = os.sysconf("SC_PAGE_SIZE")
             return round((pages * page_size) / (1024**3), 2)
-    except Exception:
-        pass
+    except (OSError, ValueError):
+        return _read_proc_meminfo_gb()
+    return _read_proc_meminfo_gb()
+
+
+def _read_proc_meminfo_gb() -> float:
     try:
         with open("/proc/meminfo", encoding="utf-8") as f:
             for line in f:
@@ -398,7 +402,7 @@ def _detect_total_ram_gb() -> float:
                     kb = int(line.split()[1])
                     return round(kb / (1024**2), 2)
     except OSError:
-        pass
+        return 8.0
     return 8.0
 
 
