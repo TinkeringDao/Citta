@@ -67,7 +67,7 @@ services:
     restart: unless-stopped
     hostname: "${CITTA_TAILSCALE_HOSTNAME:-citta}"
     environment:
-      TS_AUTHKEY: "${TS_AUTHKEY:?Set TS_AUTHKEY in .env when using --profile tailscale}"
+      TS_AUTHKEY: "${TS_AUTHKEY:-}"
       TS_STATE_DIR: /var/lib/tailscale
       TS_SERVE_CONFIG: /config/tailscale-serve.json
       TS_USERSPACE: "true"
