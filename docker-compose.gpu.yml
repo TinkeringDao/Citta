@@ -1,0 +1,16 @@
+# NVIDIA CUDA acceleration overlay for local LLM inference:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+services:
+  citta-llm:
+    build:
+      context: .
+      dockerfile: Dockerfile.llm
+      args:
+        LLAMA_BASE_IMAGE: ghcr.io/ggml-org/llama.cpp:server-cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

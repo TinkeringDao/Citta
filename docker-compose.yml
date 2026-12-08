@@ -1,0 +1,136 @@
+services:
+  citta-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.gateway
+    image: ghcr.io/tinkeringdao/citta-gateway:latest
+    container_name: citta-gateway
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=128m
+    ports:
+      - "${CITTA_BIND_ADDR:-127.0.0.1}:${CITTA_PORT:-8000}:8000"
+    environment:
+      CITTA_DATA_DIR: /data
+      CITTA_MODELS_DIR: /data/models
+      CITTA_LAN_URL: "${CITTA_LAN_URL:-}"
+      CITTA_TAILSCALE_URL: "${CITTA_TAILSCALE_URL:-}"
+      CITTA_ALLOW_PRIVATE_EGRESS: "${CITTA_ALLOW_PRIVATE_EGRESS:-true}"
+      CITTA_ALLOW_CUSTOM_MODEL_URLS: "${CITTA_ALLOW_CUSTOM_MODEL_URLS:-false}"
+      CITTA_ENABLE_MDNS: "${CITTA_ENABLE_MDNS:-false}"
+      CITTA_LOCAL_LLM_URL: "http://citta-llm:8095"
+      CITTA_LLM_SUPERVISOR_URL: "http://citta-llm:8096"
+      CITTA_LLM_SUPERVISOR_SECRET: "${CITTA_LLM_SUPERVISOR_SECRET:?Run scripts/bootstrap-env.sh or set CITTA_LLM_SUPERVISOR_SECRET in .env}"
+    volumes:
+      - citta_data:/data
+      - citta_models:/data/models
+    networks:
+      - citta-internal
+    depends_on:
+      - citta-llm
+
+  citta-llm:
+    build:
+      context: .
+      dockerfile: Dockerfile.llm
+    image: ghcr.io/tinkeringdao/citta-llm:latest
+    container_name: citta-llm
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    # Strictly internal: zero host ports exposed; zero docker.sock mounted
+    environment:
+      CITTA_MODELS_DIR: /data/models
+      CITTA_LLM_SUPERVISOR_SECRET: "${CITTA_LLM_SUPERVISOR_SECRET:?Set CITTA_LLM_SUPERVISOR_SECRET in .env}"
+      CITTA_LLM_SUPERVISOR_PORT: "8096"
+    volumes:
+      - citta_models:/data/models:ro
+    networks:
+      - citta-internal
+
+  # Optional: Automatic HTTPS remote access via Tailscale Serve (zero port forwarding)
+  # Enable with: docker compose --profile tailscale up -d
+  citta-tailscale:
+    image: tailscale/tailscale:stable
+    container_name: citta-tailscale
+    profiles: ["tailscale"]
+    restart: unless-stopped
+    hostname: "${CITTA_TAILSCALE_HOSTNAME:-citta}"
+    environment:
+      TS_AUTHKEY: "${TS_AUTHKEY:?Set TS_AUTHKEY in .env when using --profile tailscale}"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/tailscale-serve.json
+      TS_USERSPACE: "true"
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+      - ./docker/tailscale-serve.json:/config/tailscale-serve.json:ro
+    networks:
+      - citta-internal
+    depends_on:
+      - citta-gateway
+
+  # Optional: Hindsight temporal knowledge-graph memory sidecar
+  # Enable with: docker compose --profile hindsight up -d
+  citta-hindsight:
+    image: "${CITTA_HINDSIGHT_IMAGE:-ghcr.io/vectorize-io/hindsight:latest}"
+    container_name: citta-hindsight
+    profiles: ["hindsight"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HINDSIGHT_API_LLM_BASE_URL: "http://citta-llm:8095/v1"
+    volumes:
+      - hindsight_data:/data
+    networks:
+      - citta-internal
+
+  # Optional: Qdrant external vector store sidecar
+  # Enable with: docker compose --profile qdrant up -d
+  citta-qdrant:
+    image: qdrant/qdrant:v1.13.4
+    container_name: citta-qdrant
+    profiles: ["qdrant"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - qdrant_data:/qdrant/storage
+    networks:
+      - citta-internal
+
+  # Optional: Ollama sidecar for users who prefer Ollama over llama.cpp supervisor
+  # Enable with: docker compose --profile ollama up -d
+  citta-ollama:
+    image: ollama/ollama:latest
+    container_name: citta-ollama
+    profiles: ["ollama"]
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - citta-internal
+
+volumes:
+  citta_data:
+  citta_models:
+  tailscale_state:
+  hindsight_data:
+  qdrant_data:
+  ollama_data:
+
+networks:
+  citta-internal:
+    driver: bridge
