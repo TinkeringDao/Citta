@@ -1,0 +1,280 @@
+"""Verified Model Manager: safe path confinement, SHA-256 verification, and zero-docker.sock LLM reload."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import shutil
+import threading
+import time
+import uuid
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from citta.models.catalog import (
+    CATALOG_BY_ID,
+    CATALOG_MODELS,
+    HARDWARE_PRESETS,
+    INDIC_LANGUAGES,
+    CatalogModel,
+    ModelArtifact,
+    indic_adapter_artifact,
+    probe_hardware,
+)
+from citta.security import validate_egress_url
+
+logger = logging.getLogger(__name__)
+
+
+class ModelSecurityError(ValueError):
+    """Raised when a model path, URL, or checksum violates security policy."""
+
+
+@dataclass
+class DownloadJob:
+    job_id: str
+    model_id: str
+    status: str  # queued | downloading | verifying | completed | failed
+    bytes_downloaded: int = 0
+    bytes_total: int = 0
+    current_file: str = ""
+    error: str = ""
+    started_at: float = 0.0
+    finished_at: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["progress_pct"] = (
+            round(min(100.0, (self.bytes_downloaded / self.bytes_total) * 100.0), 1)
+            if self.bytes_total > 0
+            else (100.0 if self.status == "completed" else 0.0)
+        )
+        return d
+
+
+class ModelManager:
+    """Manages catalog inspection, verified runtime downloads, disk cleanup, and LLM hot-reload."""
+
+    def __init__(
+        self,
+        models_dir: Path | str,
+        *,
+        allow_custom_urls: bool = False,
+        allow_private_egress: bool = False,
+        llm_supervisor_url: str = "",
+        llm_supervisor_secret: str = "",
+    ) -> None:
+        self.models_dir = Path(models_dir).resolve()
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        self.allow_custom_urls = allow_custom_urls
+        self.allow_private_egress = allow_private_egress
+        self.llm_supervisor_url = llm_supervisor_url.rstrip("/")
+        self.llm_supervisor_secret = llm_supervisor_secret
+        self._jobs: dict[str, DownloadJob] = {}
+        self._lock = threading.Lock()
+
+    def resolve_safe_path(self, *parts: str) -> Path:
+        """Resolve a subpath strictly confined within `self.models_dir` (blocks traversal & symlinks)."""
+        for p in parts:
+            if not p or ".." in Path(p).parts or p.startswith("/") or "\x00" in p:
+                raise ModelSecurityError(f"Unsafe model path component: {p!r}")
+        candidate = (self.models_dir.joinpath(*parts)).resolve()
+        try:
+            candidate.relative_to(self.models_dir)
+        except ValueError as exc:
+            raise ModelSecurityError("Resolved model path escapes models_dir.") from exc
+        return candidate
+
+    def model_dir(self, model: CatalogModel) -> Path:
+        return self.resolve_safe_path(model.stage, model.id)
+
+    def is_installed(self, model: CatalogModel, *, indic_lang: str = "") -> bool:
+        target = self.model_dir(model)
+        if not target.exists():
+            return False
+        artifacts = list(model.artifacts)
+        if model.id == "indicconformer-600m-rnnt" and indic_lang:
+            artifacts.append(indic_adapter_artifact(indic_lang))
+        if not artifacts:
+            return any(target.iterdir())
+        return all((target / a.filename).is_file() and (target / a.filename).stat().st_size > 0 for a in artifacts)
+
+    def installed_size_mb(self, model: CatalogModel) -> float:
+        target = self.model_dir(model)
+        if not target.exists():
+            return 0.0
+        total = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+        return round(total / (1024 * 1024), 2)
+
+    def list_catalog(self) -> dict[str, Any]:
+        items = []
+        for m in CATALOG_MODELS:
+            entry = m.to_dict()
+            entry["installed"] = self.is_installed(m)
+            entry["disk_mb"] = self.installed_size_mb(m)
+            items.append(entry)
+        return {
+            "hardware": probe_hardware(self.models_dir),
+            "presets": [p.to_dict() for p in HARDWARE_PRESETS],
+            "models": items,
+            "indic_languages": INDIC_LANGUAGES,
+            "custom_model_urls_allowed": self.allow_custom_urls,
+        }
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job.to_dict() if job else None
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [j.to_dict() for j in sorted(self._jobs.values(), key=lambda x: x.started_at, reverse=True)[:20]]
+
+    async def download_artifact(
+        self,
+        artifact: ModelArtifact,
+        dest_dir: Path,
+        *,
+        job: DownloadJob | None = None,
+        client: httpx.AsyncClient | None = None,
+        resolve_dns: bool = True,
+    ) -> Path:
+        """Download a single artifact to a temp file, verify SHA-256 if pinned, and atomically rename."""
+        validate_egress_url(
+            artifact.url,
+            allow_private=self.allow_private_egress,
+            resolve_dns=resolve_dns,
+        )
+        dest_path = self.resolve_safe_path(
+            str(dest_dir.relative_to(self.models_dir)),
+            artifact.filename,
+        )
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest_path.with_suffix(dest_path.suffix + f".part.{uuid.uuid4().hex[:6]}")
+        hasher = hashlib.sha256()
+
+        close_client = client is None
+        http = client or httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True)
+        try:
+            async with http.stream("GET", artifact.url) as resp:
+                resp.raise_for_status()
+                content_len = int(resp.headers.get("content-length") or 0)
+                if job is not None:
+                    job.current_file = artifact.filename
+                    if content_len > 0:
+                        job.bytes_total += content_len
+                with tmp_path.open("wb") as out:
+                    async for chunk in resp.aiter_bytes(chunk_size=65536):
+                        out.write(chunk)
+                        hasher.update(chunk)
+                        if job is not None:
+                            job.bytes_downloaded += len(chunk)
+
+            if artifact.sha256:
+                if job is not None:
+                    job.status = "verifying"
+                actual = hasher.hexdigest().lower()
+                expected = artifact.sha256.strip().lower()
+                if actual != expected:
+                    tmp_path.unlink(missing_ok=True)
+                    raise ModelSecurityError(
+                        f"SHA-256 checksum mismatch for {artifact.filename}: expected {expected[:12]}…, got {actual[:12]}…"
+                    )
+
+            tmp_path.replace(dest_path)
+            return dest_path
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        finally:
+            if close_client:
+                await http.aclose()
+
+    def start_catalog_download(
+        self,
+        model_id: str,
+        *,
+        indic_lang: str = "",
+    ) -> DownloadJob:
+        if model_id not in CATALOG_BY_ID:
+            raise ModelSecurityError(f"Unknown model id '{model_id}'. Only curated catalog models are permitted.")
+        model = CATALOG_BY_ID[model_id]
+        artifacts = list(model.artifacts)
+        if model_id == "indicconformer-600m-rnnt" and indic_lang:
+            artifacts.append(indic_adapter_artifact(indic_lang))
+        if not artifacts:
+            raise ModelSecurityError(f"Model '{model_id}' has no direct downloadable artifacts configured.")
+
+        job = DownloadJob(
+            job_id=f"dl_{uuid.uuid4().hex[:10]}",
+            model_id=model_id,
+            status="queued",
+            started_at=time.time(),
+        )
+        with self._lock:
+            self._jobs[job.job_id] = job
+
+        async def _runner() -> None:
+            job.status = "downloading"
+            dest = self.model_dir(model)
+            dest.mkdir(parents=True, exist_ok=True)
+            try:
+                for art in artifacts:
+                    await self.download_artifact(art, dest, job=job)
+                job.status = "completed"
+                job.finished_at = time.time()
+            except Exception as exc:
+                logger.warning("Model download %s failed: %s", model_id, exc)
+                job.status = "failed"
+                job.error = str(exc)
+                job.finished_at = time.time()
+
+        asyncio.create_task(_runner())
+        return job
+
+    def validate_custom_download_request(self, url: str, filename: str) -> ModelArtifact:
+        """Gate arbitrary custom model downloads strictly behind CITTA_ALLOW_CUSTOM_MODEL_URLS."""
+        if not self.allow_custom_urls:
+            raise ModelSecurityError(
+                "Custom model URLs are disabled by security policy. "
+                "Choose a curated catalog model or set CITTA_ALLOW_CUSTOM_MODEL_URLS=true on the server."
+            )
+        clean_name = Path(filename).name
+        if clean_name != filename or not clean_name.endswith((".gguf", ".onnx")):
+            raise ModelSecurityError("Custom model filename must be a plain .gguf or .onnx filename.")
+        safe_url = validate_egress_url(url, allow_private=self.allow_private_egress)
+        return ModelArtifact(filename=clean_name, url=safe_url)
+
+    def delete_model(self, model_id: str) -> bool:
+        if model_id not in CATALOG_BY_ID:
+            raise ModelSecurityError(f"Unknown model id '{model_id}'.")
+        target = self.model_dir(CATALOG_BY_ID[model_id])
+        if target.exists():
+            shutil.rmtree(target)
+            return True
+        return False
+
+    async def reload_llm_supervisor(self, model_id: str) -> dict[str, Any]:
+        """Request zero-docker.sock `citta-llm` supervisor to switch active GGUF over private network."""
+        if not self.llm_supervisor_url:
+            return {"ok": False, "reason": "llm_supervisor_url not configured"}
+        if model_id not in CATALOG_BY_ID or CATALOG_BY_ID[model_id].stage != "llm":
+            raise ModelSecurityError(f"'{model_id}' is not a valid catalog LLM model.")
+        model = CATALOG_BY_ID[model_id]
+        gguf_name = model.artifacts[0].filename
+        rel_path = f"llm/{model.id}/{gguf_name}"
+        headers = {"Content-Type": "application/json"}
+        if self.llm_supervisor_secret:
+            headers["X-Citta-Supervisor-Secret"] = self.llm_supervisor_secret
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+            resp = await client.post(
+                f"{self.llm_supervisor_url}/internal/reload",
+                headers=headers,
+                json={"model_relative_path": rel_path},
+            )
+            resp.raise_for_status()
+            return resp.json()

@@ -1,0 +1,108 @@
+package dev.tinkeringdao.citta.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import dev.tinkeringdao.citta.theme.CittaThemeId
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+/**
+ * Hardware-backed Android Keystore AES-256-GCM secret storage for the paired
+ * Bearer Device Token alongside non-sensitive endpoint and theme preferences.
+ */
+class SecurePrefs(context: Context) {
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun saveDeviceToken(token: String) {
+        if (token.isBlank()) {
+            prefs.edit().remove(KEY_TOKEN_CT).remove(KEY_TOKEN_IV).apply()
+            return
+        }
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val encrypted = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
+        prefs.edit()
+            .putString(KEY_TOKEN_CT, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .putString(KEY_TOKEN_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .apply()
+    }
+
+    fun readDeviceToken(): String? {
+        val ctB64 = prefs.getString(KEY_TOKEN_CT, null) ?: return null
+        val ivB64 = prefs.getString(KEY_TOKEN_IV, null) ?: return null
+        return try {
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            val iv = Base64.decode(ivB64, Base64.NO_WRAP)
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(Base64.decode(ctB64, Base64.NO_WRAP)), Charsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveEndpoints(lanUrl: String, tailscaleUrl: String) {
+        prefs.edit()
+            .putString(KEY_LAN_URL, lanUrl.trim().trimEnd('/'))
+            .putString(KEY_TS_URL, tailscaleUrl.trim().trimEnd('/'))
+            .apply()
+    }
+
+    fun lanUrl(): String = prefs.getString(KEY_LAN_URL, "") ?: ""
+    fun tailscaleUrl(): String = prefs.getString(KEY_TS_URL, "") ?: ""
+
+    fun saveTheme(themeId: CittaThemeId) {
+        prefs.edit().putString(KEY_THEME, themeId.storageKey).apply()
+    }
+
+    fun theme(): CittaThemeId = CittaThemeId.fromKey(prefs.getString(KEY_THEME, null))
+
+    fun setOnboardingCompleted(done: Boolean) {
+        prefs.edit().putBoolean(KEY_ONBOARDED, done).apply()
+    }
+
+    fun isOnboardingCompleted(): Boolean = prefs.getBoolean(KEY_ONBOARDED, false)
+
+    fun clearSession() {
+        prefs.edit()
+            .remove(KEY_TOKEN_CT)
+            .remove(KEY_TOKEN_IV)
+            .putBoolean(KEY_ONBOARDED, false)
+            .apply()
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGen.init(spec)
+        return keyGen.generateKey()
+    }
+
+    companion object {
+        private const val PREFS_NAME = "citta_secure_prefs"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "citta_device_token_aes256"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val KEY_TOKEN_CT = "token_ct"
+        private const val KEY_TOKEN_IV = "token_iv"
+        private const val KEY_LAN_URL = "lan_url"
+        private const val KEY_TS_URL = "tailscale_url"
+        private const val KEY_THEME = "theme_id"
+        private const val KEY_ONBOARDED = "onboarded"
+    }
+}
