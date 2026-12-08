@@ -1,9 +1,10 @@
 package dev.tinkeringdao.citta.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,16 +13,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,6 +36,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -37,6 +45,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tinkeringdao.citta.brand.CittaTopBar
 import dev.tinkeringdao.citta.theme.LocalCittaPalette
+
+private fun MainTab.icon(): ImageVector = when (this) {
+    MainTab.MIND -> Icons.Outlined.Psychology
+    MainTab.TASKS -> Icons.Outlined.CheckCircle
+    MainTab.EXPLORE -> Icons.Outlined.Explore
+    MainTab.MODELS -> Icons.Outlined.Tune
+    MainTab.NODE -> Icons.Outlined.Dns
+}
 
 @Composable
 fun CittaMainScreen(
@@ -64,27 +80,40 @@ fun CittaMainScreen(
             Column(modifier = Modifier.background(palette.canvas).navigationBarsPadding()) {
                 HorizontalDivider(thickness = 1.dp, color = palette.border)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceAround,
                 ) {
                     MainTab.entries.forEach { tab ->
                         val active = tab == state.activeTab
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (active) palette.surfaceRaised else palette.canvas,
-                            border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable { vm.selectTab(tab) },
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { vm.selectTab(tab) }
+                                .padding(bottom = 10.dp),
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.42f)
+                                    .height(2.dp)
+                                    .background(if (active) palette.accent else Color.Transparent),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Icon(
+                                imageVector = tab.icon(),
+                                contentDescription = tab.label,
+                                tint = if (active) palette.inkPrimary else palette.inkMuted,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.height(3.dp))
                             Text(
                                 text = tab.label,
                                 color = if (active) palette.inkPrimary else palette.inkMuted,
                                 fontSize = 11.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+                                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
                                 maxLines = 1,
                             )
                         }
@@ -98,18 +127,11 @@ fun CittaMainScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             state.bannerMessage?.let { msg ->
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = palette.surfaceRaised,
-                    border = BorderStroke(1.dp, palette.accent),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(msg, color = palette.inkPrimary, fontSize = 12.sp, modifier = Modifier.padding(12.dp))
-                }
+                CittaInlineBanner(msg)
             }
 
             when (state.activeTab) {
@@ -128,101 +150,84 @@ private fun MindTab(state: CittaUiState, vm: CittaViewModel) {
     val palette = LocalCittaPalette.current
     var query by remember { mutableStateOf(state.askQuery) }
 
-    // Capture Source Control Bar (Omi CV1 BLE <-> Phone Mic)
-    OmarchyCard(
-        title = "Ambient Capture",
-        subtitle = "Source: ${state.captureSource.label} · ${if (state.isCapturing) "ACTIVE" else "STANDBY"}",
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            CaptureSourceMode.entries.forEach { mode ->
-                val selected = state.captureSource == mode
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (selected) palette.surfaceRaised else palette.canvas,
-                    border = BorderStroke(1.dp, if (selected) palette.beacon else palette.border),
-                    modifier = Modifier.weight(1f).clickable { vm.setCaptureSource(mode) },
-                ) {
-                    Text(
-                        text = mode.label,
-                        color = palette.inkPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.padding(10.dp),
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Button(
-            onClick = { vm.toggleCapture() },
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (state.isCapturing) palette.danger else palette.accent,
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
+    CittaSection(
+        title = "Capture",
+        trailing = {
             Text(
-                text = if (state.isCapturing) "Stop ${state.captureSource.label} Capture" else "Start ${state.captureSource.label} Capture",
-                fontWeight = FontWeight.SemiBold,
+                text = if (state.isCapturing) "Recording" else "Standby",
+                color = if (state.isCapturing) palette.accent else palette.inkMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        },
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CittaSegmentedControl(
+                options = CaptureSourceMode.entries,
+                selected = state.captureSource,
+                labelOf = { it.label },
+                onSelect = { vm.setCaptureSource(it) },
+            )
+            CittaPrimaryButton(
+                text = if (state.isCapturing) "Stop capture" else "Start ${state.captureSource.label.lowercase()}",
+                onClick = { vm.toggleCapture() },
+                destructive = state.isCapturing,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
 
-    // Ask Citta Hybrid Recall
-    OmarchyCard(
-        title = "Ask Citta",
-        subtitle = "Embedded SQLite · FTS5 + multilingual sqlite-vec",
-    ) {
-        CittaTextField("Ask anything you heard or noted", query, { query = it }, "e.g., What did the doctor say?")
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = { vm.askCitta(query) },
-            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-            shape = RoundedCornerShape(8.dp),
+    CittaSection(title = "Ask Citta") {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Search Memory", fontWeight = FontWeight.SemiBold)
+            CittaFlatInput(
+                label = "Search memories",
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "What did we agree on Tuesday?",
+            )
+            CittaPrimaryButton(
+                text = "Search",
+                onClick = { vm.askCitta(query) },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
         if (state.askAnswer.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = palette.canvas,
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(state.askAnswer, color = palette.inkPrimary, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(12.dp))
-            }
+            CittaHairline()
+            Text(
+                text = state.askAnswer,
+                color = palette.inkPrimary,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                modifier = Modifier.padding(14.dp),
+            )
         }
     }
 
-    // Recent Memories
-    OmarchyCard(title = "Recent Memories (${state.memories.size})") {
+    CittaSection(
+        title = "Recent memories",
+        trailing = { Text("${state.memories.size}", color = palette.inkMuted, fontSize = 12.sp) },
+    ) {
         if (state.memories.isEmpty()) {
             Text(
-                text = "No memories captured yet. Start Phone Mic or Omi BLE capture, or tap the Explore tab to test wake commands and recall.",
+                text = "No memories yet. Start capture above or open Explore to try wake commands and hybrid search.",
                 color = palette.inkMuted,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(14.dp),
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.memories.take(12).forEach { m ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = palette.canvas,
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(m.content, color = palette.inkPrimary, fontSize = 13.sp)
-                            Text(
-                                text = "${m.category} · ${m.speaker}",
-                                color = palette.inkMuted,
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
-                        }
-                    }
+            state.memories.take(12).forEachIndexed { idx, m ->
+                if (idx > 0) CittaHairline()
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text(m.content, color = palette.inkPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text("${m.speaker}  ${m.category}", color = palette.inkMuted, fontSize = 12.sp)
                 }
             }
         }
@@ -232,38 +237,52 @@ private fun MindTab(state: CittaUiState, vm: CittaViewModel) {
 @Composable
 private fun TasksTab(state: CittaUiState, vm: CittaViewModel) {
     val palette = LocalCittaPalette.current
-    OmarchyCard(title = "Action Items (${state.todos.count { it.status == "open" }} open)") {
+    val openCount = state.todos.count { it.status == "open" }
+
+    CittaSection(
+        title = "Action items",
+        trailing = { Text("$openCount open", color = palette.inkMuted, fontSize = 12.sp) },
+    ) {
         if (state.todos.isEmpty()) {
             Text(
-                text = "Say \"Hey Citta, remind me to...\" or test it in the Explore sandbox to see grounded Todo extraction.",
+                text = "Say \"Hey Citta, remind me to...\" or try a phrase in Explore.",
                 color = palette.inkMuted,
-                fontSize = 12.sp,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(14.dp),
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.todos.forEach { td ->
-                    val done = td.status == "done"
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = palette.canvas,
-                        border = BorderStroke(1.dp, if (done) palette.border else palette.borderStrong),
-                        modifier = Modifier.fillMaxWidth().clickable { vm.toggleTodoDone(td) },
-                    ) {
-                        Column(modifier = Modifier.padding(11.dp)) {
+            state.todos.forEachIndexed { idx, td ->
+                if (idx > 0) CittaHairline()
+                val done = td.status == "done"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { vm.toggleTodoDone(td) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (done) Icons.Outlined.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+                        contentDescription = if (done) "Done" else "Open",
+                        tint = if (done) palette.inkMuted else palette.inkSecondary,
+                        modifier = Modifier.padding(top = 2.dp).size(18.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = td.title,
+                            color = if (done) palette.inkMuted else palette.inkPrimary,
+                            fontSize = 14.sp,
+                            textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None,
+                        )
+                        if (td.source_quote.isNotBlank()) {
+                            Spacer(Modifier.height(3.dp))
                             Text(
-                                text = (if (done) "✓ " else "○ ") + td.title,
-                                color = if (done) palette.inkMuted else palette.inkPrimary,
-                                fontSize = 13.sp,
-                                textDecoration = if (done) TextDecoration.LineThrough else TextDecoration.None,
+                                text = "\"${td.source_quote}\"",
+                                color = palette.inkMuted,
+                                fontSize = 12.sp,
                             )
-                            if (td.source_quote.isNotBlank()) {
-                                Text(
-                                    text = "\"${td.source_quote}\"",
-                                    color = palette.inkMuted,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(top = 4.dp),
-                                )
-                            }
                         }
                     }
                 }
@@ -271,23 +290,24 @@ private fun TasksTab(state: CittaUiState, vm: CittaViewModel) {
         }
     }
 
-    OmarchyCard(title = "Waiting On Others (${state.waitingOn.size})") {
+    CittaSection(
+        title = "Waiting on others",
+        trailing = { Text("${state.waitingOn.size}", color = palette.inkMuted, fontSize = 12.sp) },
+    ) {
         if (state.waitingOn.isEmpty()) {
-            Text("Nothing currently tracked from other speakers.", color = palette.inkMuted, fontSize = 12.sp)
+            Text(
+                text = "No open follow-ups owed by other speakers.",
+                color = palette.inkMuted,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(14.dp),
+            )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                state.waitingOn.forEach { wo ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = palette.canvas,
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp)) {
-                            Text(wo.person, color = palette.beacon, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            Text(wo.item, color = palette.inkPrimary, fontSize = 13.sp)
-                        }
-                    }
+            state.waitingOn.forEachIndexed { idx, wo ->
+                if (idx > 0) CittaHairline()
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Text(wo.person, color = palette.inkSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(2.dp))
+                    Text(wo.item, color = palette.inkPrimary, fontSize = 14.sp)
                 }
             }
         }
@@ -297,103 +317,102 @@ private fun TasksTab(state: CittaUiState, vm: CittaViewModel) {
 @Composable
 private fun ModelsAndMemoryTab(state: CittaUiState, vm: CittaViewModel) {
     val palette = LocalCittaPalette.current
-    OmarchyCard(
-        title = "Hardware Presets",
-        subtitle = "App-driven model selection · zero image bloat",
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            state.presets.forEach { preset ->
-                val active = state.selectedPresetId == preset.id
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = if (active) palette.surfaceRaised else palette.canvas,
-                    border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                    modifier = Modifier.fillMaxWidth().clickable { vm.selectPreset(preset.id) },
-                ) {
-                    Column(modifier = Modifier.padding(11.dp)) {
-                        Text(preset.name, color = palette.inkPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text(preset.tagline, color = palette.inkSecondary, fontSize = 11.sp)
-                    }
+
+    CittaSection(title = "Hardware profile") {
+        state.presets.forEachIndexed { idx, preset ->
+            if (idx > 0) CittaHairline()
+            val active = state.selectedPresetId == preset.id
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (active) palette.surfaceSubtle else palette.surface)
+                    .clickable { vm.selectPreset(preset.id) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(preset.name, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(2.dp))
+                    Text(preset.tagline, color = palette.inkMuted, fontSize = 12.sp, lineHeight = 17.sp)
+                }
+                if (active) {
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = "Active",
+                        tint = palette.inkPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
     }
 
-    OmarchyCard(
-        title = "Curated Model Catalog",
-        subtitle = "SHA-256 verified downloads to /data/models",
+    CittaSection(
+        title = "Model catalog",
+        trailing = { Text("SHA-256 verified", color = palette.inkMuted, fontSize = 12.sp) },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            state.catalogModels.forEach { m ->
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = palette.canvas,
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text(m.name, color = palette.inkPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text("${m.stage.uppercase()} · ${m.size_mb} MB · ${m.license}", color = palette.inkMuted, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                            Text(m.description, color = palette.inkSecondary, fontSize = 11.sp, modifier = Modifier.padding(top = 2.dp))
-                        }
-                        OutlinedButton(
-                            onClick = { vm.triggerModelDownload(m.id) },
-                            border = BorderStroke(1.dp, if (m.installed) palette.success else palette.accent),
-                            shape = RoundedCornerShape(6.dp),
-                        ) {
-                            Text(
-                                text = if (m.installed) "Installed" else "Install",
-                                color = if (m.installed) palette.success else palette.inkPrimary,
-                                fontSize = 11.sp,
-                            )
-                        }
-                    }
+        state.catalogModels.forEachIndexed { idx, m ->
+            if (idx > 0) CittaHairline()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(m.name, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(2.dp))
+                    Text(m.description, color = palette.inkSecondary, fontSize = 12.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text("${m.size_mb} MB, ${m.license}", color = palette.inkMuted, fontSize = 11.sp)
                 }
+                CittaSecondaryButton(
+                    text = if (m.installed) "Installed" else "Install",
+                    onClick = { vm.triggerModelDownload(m.id) },
+                )
             }
         }
     }
 
-    OmarchyCard(
-        title = "Pluggable Memory Backends",
-        subtitle = "Embedded SQLite + sqlite-vec default · /mcp server active",
+    CittaSection(
+        title = "Memory backends",
+        trailing = { Text("SQLite active", color = palette.inkMuted, fontSize = 12.sp) },
     ) {
-        BackendToggleRow(
-            title = "Hindsight Sidecar",
-            subtitle = "Temporal knowledge-graph consolidation (--profile hindsight)",
+        CittaToggleRow(
+            title = "Hindsight",
+            subtitle = "Temporal knowledge-graph sidecar",
             checked = state.hindsightEnabled,
             onCheckedChange = {
                 vm.updateMemoryBackends(it, state.hindsightEndpoint, state.qdrantEnabled, state.qdrantUrl, state.webhookEnabled, state.webhookUrl)
             },
         )
-        BackendToggleRow(
-            title = "Qdrant Vector Store",
-            subtitle = "External Qdrant collection sync",
+        CittaHairline()
+        CittaToggleRow(
+            title = "Qdrant",
+            subtitle = "External vector collection sync",
             checked = state.qdrantEnabled,
             onCheckedChange = {
                 vm.updateMemoryBackends(state.hindsightEnabled, state.hindsightEndpoint, it, state.qdrantUrl, state.webhookEnabled, state.webhookUrl)
             },
         )
-        BackendToggleRow(
-            title = "Signed HMAC-SHA256 Webhook",
-            subtitle = "Push events to custom memory repository or n8n",
+        CittaHairline()
+        CittaToggleRow(
+            title = "Signed webhook",
+            subtitle = "HMAC-SHA256 JSON delivery to your own endpoint",
             checked = state.webhookEnabled,
             onCheckedChange = {
                 vm.updateMemoryBackends(state.hindsightEnabled, state.hindsightEndpoint, state.qdrantEnabled, state.qdrantUrl, it, state.webhookUrl)
             },
         )
-        Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = { vm.saveSettingsToNode() },
-            colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text("Apply Model & Memory Config to Node", fontWeight = FontWeight.SemiBold)
+        CittaHairline()
+        Box(modifier = Modifier.padding(14.dp)) {
+            CittaPrimaryButton(
+                text = "Save node configuration",
+                onClick = { vm.saveSettingsToNode() },
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -401,76 +420,80 @@ private fun ModelsAndMemoryTab(state: CittaUiState, vm: CittaViewModel) {
 @Composable
 private fun NodeSettingsTab(state: CittaUiState, vm: CittaViewModel) {
     val palette = LocalCittaPalette.current
-    OmarchyCard(
-        title = "Omarchy Themes",
-        subtitle = "1dp minimal borders · instant reskin",
-    ) {
-        ThemePickerGrid(selectedId = state.themeId, onSelect = { vm.selectTheme(it) })
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Appearance", color = palette.inkSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        ThemePickerList(selectedId = state.themeId, onSelect = { vm.selectTheme(it) })
     }
 
-    OmarchyCard(
-        title = "Node Connection & Security",
-        subtitle = "Zero-account QR Pairing · Keystore AES-256-GCM Bearer Token",
-    ) {
-        Text("Active Endpoint: ${state.activeEndpoint.ifBlank { "Not paired" }}", color = palette.inkSecondary, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-        Text("LAN: ${state.lanUrl.ifBlank { "—" }}  |  Tailscale: ${state.tailscaleUrl.ifBlank { "—" }}", color = palette.inkMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            OutlinedButton(
+    CittaSection(title = "Connection") {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = state.activeEndpoint.ifBlank { "Not paired" },
+                color = palette.inkPrimary,
+                fontSize = 13.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+            Text(
+                text = "LAN: ${state.lanUrl.ifBlank { "none" }}",
+                color = palette.inkMuted,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = "Tailscale: ${state.tailscaleUrl.ifBlank { "none" }}",
+                color = palette.inkMuted,
+                fontSize = 12.sp,
+            )
+        }
+        CittaHairline()
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CittaSecondaryButton(
+                text = "Setup wizard",
                 onClick = { vm.reopenSetupWizard() },
-                border = BorderStroke(1.dp, palette.borderStrong),
-                shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.weight(1f),
-            ) {
-                Text("Setup Wizard", color = palette.inkPrimary, fontSize = 12.sp)
-            }
-            OutlinedButton(
+            )
+            CittaSecondaryButton(
+                text = "Export markdown",
                 onClick = { vm.exportMarkdownPreview() },
-                border = BorderStroke(1.dp, palette.beacon),
-                shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.weight(1f),
-            ) {
-                Text("Export MD", color = palette.inkPrimary, fontSize = 12.sp)
-            }
+            )
         }
         if (state.isPaired) {
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { vm.unpairNode() },
-                border = BorderStroke(1.dp, palette.danger),
-                shape = RoundedCornerShape(8.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Unpair Device & Wipe Local Token", color = palette.danger, fontSize = 12.sp)
-            }
-        }
-        state.lastExportPreview?.let { preview ->
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = palette.canvas,
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = preview.take(600),
-                    color = palette.inkSecondary,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(10.dp),
+            CittaHairline()
+            Box(modifier = Modifier.padding(14.dp)) {
+                CittaSecondaryButton(
+                    text = "Unpair device",
+                    onClick = { vm.unpairNode() },
+                    destructive = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
+        state.lastExportPreview?.let { preview ->
+            CittaHairline()
+            Text(
+                text = preview.take(600),
+                color = palette.inkSecondary,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(14.dp),
+            )
+        }
     }
 
-    OmarchyCard(title = "Open Source & Attribution") {
+    CittaSection(title = "About") {
         Text(
-            text = "Citta v1.0 · Apache License 2.0\n" +
-                "Clean-room BLE & SD custody interoperability for Based Hardware / Omi CV1 wearables. " +
-                "Powered by open weights (NVIDIA Parakeet, AI4Bharat IndicConformer & IndicTrans2, Google Gemma, Qwen, multilingual-e5-small, sherpa-onnx, llama.cpp, sqlite-vec).",
+            text = "Citta 1.0 under Apache License 2.0. Independent clean-room interoperability for Based Hardware Omi CV1 hardware alongside phone microphone capture and open-weight speech and language runtimes.",
             color = palette.inkMuted,
-            fontSize = 11.sp,
-            lineHeight = 16.sp,
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(14.dp),
         )
     }
 }

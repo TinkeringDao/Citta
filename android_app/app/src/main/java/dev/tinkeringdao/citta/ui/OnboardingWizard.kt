@@ -1,7 +1,7 @@
 package dev.tinkeringdao.citta.ui
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,20 +11,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,12 +31,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tinkeringdao.citta.brand.CittaBrandMark
 import dev.tinkeringdao.citta.theme.CittaPalettes
+import dev.tinkeringdao.citta.theme.CittaThemeId
 import dev.tinkeringdao.citta.theme.LocalCittaPalette
 
 @Composable
@@ -47,7 +46,7 @@ fun OnboardingWizard(
     vm: CittaViewModel,
 ) {
     val palette = LocalCittaPalette.current
-    val steps = listOf("Pair", "Identity", "Models", "Memory", "Theme")
+    val stepTitles = listOf("Pair node", "Identity", "Models", "Memory", "Theme")
 
     var lanInput by remember(state.lanUrl) { mutableStateOf(state.lanUrl) }
     var tsInput by remember(state.tailscaleUrl) { mutableStateOf(state.tailscaleUrl) }
@@ -58,417 +57,371 @@ fun OnboardingWizard(
             .fillMaxSize()
             .background(palette.canvas)
             .statusBarsPadding()
+            .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(horizontal = 20.dp, vertical = 18.dp),
     ) {
-        // Brand Hero
+        // Minimal brand lockup
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CittaBrandMark(size = 46.dp, animate = true)
-            Spacer(modifier = Modifier.width(12.dp))
+            CittaBrandMark(size = 34.dp, animate = true)
+            Spacer(modifier = Modifier.width(10.dp))
             Column {
                 Text(
                     text = "citta",
                     color = palette.inkPrimary,
-                    fontSize = 28.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.6).sp,
+                    letterSpacing = (-0.5).sp,
                 )
                 Text(
-                    text = "never forget your mind · self-hosted setup",
+                    text = "never forget your mind",
                     color = palette.inkMuted,
                     fontSize = 12.sp,
                 )
             }
         }
 
-        // Minimal 1dp Step Strip
+        Spacer(Modifier.height(22.dp))
+
+        // Quiet 2dp segmented progress hairline
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            steps.forEachIndexed { idx, label ->
-                val active = idx == state.onboardingStep
-                val done = idx < state.onboardingStep
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = if (active) palette.surfaceRaised else palette.surface,
-                    border = BorderStroke(1.dp, if (active || done) palette.accent else palette.border),
+            stepTitles.indices.forEach { idx ->
+                val active = idx <= state.onboardingStep
+                Box(
                     modifier = Modifier
                         .weight(1f)
+                        .height(2.dp)
+                        .clip(CircleShape)
+                        .background(if (active) palette.inkPrimary else palette.border)
                         .clickable { vm.setOnboardingStep(idx) },
-                ) {
-                    Text(
-                        text = "${idx + 1}. $label",
-                        color = if (active) palette.inkPrimary else palette.inkMuted,
-                        fontSize = 10.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
-                    )
-                }
-            }
-        }
-
-        state.bannerMessage?.let { msg ->
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = palette.surfaceRaised,
-                border = BorderStroke(1.dp, palette.accent),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = msg,
-                    color = palette.inkPrimary,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(12.dp),
                 )
             }
         }
 
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stepTitles[state.onboardingStep],
+                color = palette.inkPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "${state.onboardingStep + 1} / ${stepTitles.size}",
+                color = palette.inkMuted,
+                fontSize = 12.sp,
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        state.bannerMessage?.let { msg ->
+            CittaInlineBanner(msg)
+            Spacer(Modifier.height(16.dp))
+        }
+
         when (state.onboardingStep) {
             0 -> {
-                OmarchyCard(title = "Pair Your Self-Hosted Citta Node") {
-                    Text(
-                        text = "Run `docker compose up -d` on your server, then paste the `citta://pair?...` QR link from container logs or enter your LAN / Tailscale HTTPS address and one-time pairing code.",
-                        color = palette.inkSecondary,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    CittaTextField("Pairing URI or 1-Time Code", codeInput, { codeInput = it }, "citta://pair?v=1&code=...")
-                    Spacer(Modifier.height(8.dp))
-                    CittaTextField("LAN URL (optional)", lanInput, { lanInput = it }, "http://citta.local:8000")
-                    Spacer(Modifier.height(8.dp))
-                    CittaTextField("Tailscale Serve HTTPS URL (recommended)", tsInput, { tsInput = it }, "https://citta.tailnet.ts.net")
-                    Spacer(Modifier.height(12.dp))
-                    Button(
-                        onClick = { vm.pairNode(lanInput, tsInput, codeInput) },
-                        enabled = !state.isBusy,
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (state.isBusy) "Pairing..." else "Pair Device Securely", fontWeight = FontWeight.SemiBold)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { vm.enterOfflineExplorerMode() },
-                        border = BorderStroke(1.dp, palette.borderStrong),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Explore Interactive Walkthrough Offline First", color = palette.inkPrimary)
-                    }
-                }
+                Text(
+                    text = "Start your Citta Node with docker compose up -d, then paste the pairing URI printed in the logs or enter your node address.",
+                    color = palette.inkSecondary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(18.dp))
+                CittaFlatInput(
+                    label = "Pairing URI or code",
+                    value = codeInput,
+                    onValueChange = { codeInput = it },
+                    placeholder = "citta://pair?v=1&code=...",
+                )
+                Spacer(Modifier.height(12.dp))
+                CittaFlatInput(
+                    label = "Local LAN URL (optional)",
+                    value = lanInput,
+                    onValueChange = { lanInput = it },
+                    placeholder = "http://citta.local:8000",
+                )
+                Spacer(Modifier.height(12.dp))
+                CittaFlatInput(
+                    label = "Tailscale HTTPS URL (recommended)",
+                    value = tsInput,
+                    onValueChange = { tsInput = it },
+                    placeholder = "https://citta.tailnet.ts.net",
+                )
+                Spacer(Modifier.height(18.dp))
+                CittaPrimaryButton(
+                    text = if (state.isBusy) "Pairing..." else "Pair device",
+                    onClick = { vm.pairNode(lanInput, tsInput, codeInput) },
+                    enabled = !state.isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                CittaSecondaryButton(
+                    text = "Explore offline first",
+                    onClick = { vm.enterOfflineExplorerMode() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             1 -> {
-                OmarchyCard(title = "Owner Identity & Capture Source") {
-                    Text(
-                        text = "Citta personalizes speaker attribution and Action Items to your name — zero hardcoded defaults.",
-                        color = palette.inkSecondary,
-                        fontSize = 13.sp,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    CittaTextField("Your Name (Owner)", state.ownerName, { vm.updateIdentityDraft(it, state.nodeName) }, "e.g., Maya")
-                    Spacer(Modifier.height(8.dp))
-                    CittaTextField("Node Display Name", state.nodeName, { vm.updateIdentityDraft(state.ownerName, it) }, "Citta Node")
-                    Spacer(Modifier.height(12.dp))
-                    Text("Default Capture Source", color = palette.inkMuted, fontSize = 11.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        CaptureSourceMode.entries.forEach { mode ->
-                            val selected = state.captureSource == mode
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (selected) palette.surfaceRaised else palette.surface,
-                                border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
-                                modifier = Modifier.weight(1f).clickable { vm.setCaptureSource(mode) },
-                            ) {
-                                Text(
-                                    text = mode.label,
-                                    color = palette.inkPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    modifier = Modifier.padding(12.dp),
+                Text(
+                    text = "Used to attribute your voice and assign personal action items.",
+                    color = palette.inkSecondary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(18.dp))
+                CittaFlatInput(
+                    label = "Your name",
+                    value = state.ownerName,
+                    onValueChange = { vm.updateIdentityDraft(it, state.nodeName) },
+                    placeholder = "Owner",
+                )
+                Spacer(Modifier.height(12.dp))
+                CittaFlatInput(
+                    label = "Node name",
+                    value = state.nodeName,
+                    onValueChange = { vm.updateIdentityDraft(state.ownerName, it) },
+                    placeholder = "Citta Node",
+                )
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    text = "Capture source",
+                    color = palette.inkSecondary,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+                CittaSegmentedControl(
+                    options = CaptureSourceMode.entries,
+                    selected = state.captureSource,
+                    labelOf = { it.label },
+                    onSelect = { vm.setCaptureSource(it) },
+                )
+            }
+
+            2 -> {
+                Text(
+                    text = "Choose a profile sized to your server hardware. Individual speech and LLM models can be swapped later.",
+                    color = palette.inkSecondary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                CittaSection(title = "Hardware profile") {
+                    state.presets.forEachIndexed { idx, preset ->
+                        if (idx > 0) CittaHairline()
+                        val selected = state.selectedPresetId == preset.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (selected) palette.surfaceSubtle else palette.surface)
+                                .clickable { vm.selectPreset(preset.id) }
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(preset.name, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Spacer(Modifier.height(2.dp))
+                                Text(preset.tagline, color = palette.inkSecondary, fontSize = 12.sp, lineHeight = 17.sp)
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Check,
+                                    contentDescription = "Selected",
+                                    tint = palette.inkPrimary,
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
                     }
                 }
-            }
-
-            2 -> {
-                OmarchyCard(title = "Choose Hardware Profile & Modular Models") {
-                    Text(
-                        text = "Pick a one-tap profile sized to your server RAM, or swap individual speech/LLM models anytime.",
-                        color = palette.inkSecondary,
-                        fontSize = 13.sp,
+                if (state.selectedLlmMode == "byok") {
+                    Spacer(Modifier.height(16.dp))
+                    CittaFlatInput(
+                        label = "OpenAI-compatible base URL",
+                        value = state.byokBaseUrl,
+                        onValueChange = { vm.updateByokConfig("byok", it, state.byokModelName, state.byokApiKeyInput) },
+                        placeholder = "https://api.openai.com",
                     )
-                    Spacer(Modifier.height(10.dp))
-                    state.presets.forEach { preset ->
-                        val selected = state.selectedPresetId == preset.id
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (selected) palette.surfaceRaised else palette.surface,
-                            border = BorderStroke(1.dp, if (selected) palette.accent else palette.border),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                                .clickable { vm.selectPreset(preset.id) },
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(preset.name, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                                Text(preset.tagline, color = palette.inkSecondary, fontSize = 12.sp)
-                                Text(preset.notes, color = palette.inkMuted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                            }
-                        }
-                    }
-                    if (state.selectedLlmMode == "byok") {
-                        Spacer(Modifier.height(6.dp))
-                        CittaTextField("BYOK OpenAI-Compatible Base URL", state.byokBaseUrl, {
-                            vm.updateByokConfig("byok", it, state.byokModelName, state.byokApiKeyInput)
-                        }, "https://api.openai.com or http://ollama:11434")
-                        Spacer(Modifier.height(6.dp))
-                        CittaTextField("BYOK Model Name", state.byokModelName, {
-                            vm.updateByokConfig("byok", state.byokBaseUrl, it, state.byokApiKeyInput)
-                        }, "gpt-4o-mini / qwen3:8b")
-                    }
+                    Spacer(Modifier.height(12.dp))
+                    CittaFlatInput(
+                        label = "Model identifier",
+                        value = state.byokModelName,
+                        onValueChange = { vm.updateByokConfig("byok", state.byokBaseUrl, it, state.byokApiKeyInput) },
+                        placeholder = "gpt-4o-mini",
+                    )
                 }
             }
 
             3 -> {
-                OmarchyCard(title = "Modular Memory Backends") {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = palette.surfaceRaised,
-                        border = BorderStroke(1.dp, palette.beacon),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text("Embedded SQLite + FTS5 + sqlite-vec (Always Active)", color = palette.inkPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text("Zero extra containers · 384-dim multilingual semantic recall · Built-in /mcp server.", color = palette.inkSecondary, fontSize = 11.sp)
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    BackendToggleRow(
-                        title = "Hindsight Graph Sidecar (Optional)",
-                        subtitle = "Enable --profile hindsight or connect an existing Hindsight server.",
+                Text(
+                    text = "Embedded SQLite with FTS5 and multilingual vectors runs locally by default. Optionally mirror memories to an external backend.",
+                    color = palette.inkSecondary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                CittaSection(title = "Optional external backends") {
+                    CittaToggleRow(
+                        title = "Hindsight",
+                        subtitle = "Temporal knowledge-graph sidecar or external server",
                         checked = state.hindsightEnabled,
                         onCheckedChange = {
                             vm.updateMemoryBackends(it, state.hindsightEndpoint, state.qdrantEnabled, state.qdrantUrl, state.webhookEnabled, state.webhookUrl)
                         },
                     )
                     if (state.hindsightEnabled) {
-                        CittaTextField("Hindsight Endpoint", state.hindsightEndpoint, {
-                            vm.updateMemoryBackends(true, it, state.qdrantEnabled, state.qdrantUrl, state.webhookEnabled, state.webhookUrl)
-                        }, "http://citta-hindsight:8888")
+                        Box(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
+                            CittaFlatInput("Hindsight endpoint", state.hindsightEndpoint, {
+                                vm.updateMemoryBackends(true, it, state.qdrantEnabled, state.qdrantUrl, state.webhookEnabled, state.webhookUrl)
+                            }, "http://citta-hindsight:8888")
+                        }
                     }
-                    BackendToggleRow(
-                        title = "Qdrant Vector Store (Optional)",
-                        subtitle = "Mirror embeddings to external Qdrant collection.",
+                    CittaHairline()
+                    CittaToggleRow(
+                        title = "Qdrant",
+                        subtitle = "External vector collection sync",
                         checked = state.qdrantEnabled,
                         onCheckedChange = {
                             vm.updateMemoryBackends(state.hindsightEnabled, state.hindsightEndpoint, it, state.qdrantUrl, state.webhookEnabled, state.webhookUrl)
                         },
                     )
                     if (state.qdrantEnabled) {
-                        CittaTextField("Qdrant URL", state.qdrantUrl, {
-                            vm.updateMemoryBackends(state.hindsightEnabled, state.hindsightEndpoint, true, it, state.webhookEnabled, state.webhookUrl)
-                        }, "http://citta-qdrant:6333")
+                        Box(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
+                            CittaFlatInput("Qdrant URL", state.qdrantUrl, {
+                                vm.updateMemoryBackends(state.hindsightEnabled, state.hindsightEndpoint, true, it, state.webhookEnabled, state.webhookUrl)
+                            }, "http://citta-qdrant:6333")
+                        }
                     }
-                    BackendToggleRow(
-                        title = "Signed HMAC-SHA256 Webhook (Optional)",
-                        subtitle = "Forward structured episodes/memories to your own repository or n8n.",
+                    CittaHairline()
+                    CittaToggleRow(
+                        title = "Signed webhook",
+                        subtitle = "HMAC-SHA256 JSON events for custom repositories",
                         checked = state.webhookEnabled,
                         onCheckedChange = {
                             vm.updateMemoryBackends(state.hindsightEnabled, state.hindsightEndpoint, state.qdrantEnabled, state.qdrantUrl, it, state.webhookUrl)
                         },
                     )
                     if (state.webhookEnabled) {
-                        CittaTextField("Webhook HTTPS URL", state.webhookUrl, {
-                            vm.updateMemoryBackends(state.hindsightEnabled, state.hindsightEndpoint, state.qdrantEnabled, state.qdrantUrl, true, it)
-                        }, "https://hooks.example.com/citta")
+                        Box(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
+                            CittaFlatInput("Webhook HTTPS URL", state.webhookUrl, {
+                                vm.updateMemoryBackends(state.hindsightEnabled, state.hindsightEndpoint, state.qdrantEnabled, state.qdrantUrl, true, it)
+                            }, "https://hooks.example.com/citta")
+                        }
                     }
                 }
             }
 
             4 -> {
-                OmarchyCard(title = "Choose Your Omarchy Theme") {
-                    Text(
-                        text = "1dp minimal borders across 5 curated palettes. Switch anytime from the top bar.",
-                        color = palette.inkSecondary,
-                        fontSize = 13.sp,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    ThemePickerGrid(selectedId = state.themeId, onSelect = { vm.selectTheme(it) })
-                }
+                Text(
+                    text = "Select a palette. Every surface updates immediately and can be switched anytime from the header.",
+                    color = palette.inkSecondary,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                ThemePickerList(selectedId = state.themeId, onSelect = { vm.selectTheme(it) })
             }
         }
 
-        // Bottom wizard navigation
+        Spacer(Modifier.height(24.dp))
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (state.onboardingStep > 0) {
-                OutlinedButton(
+                CittaSecondaryButton(
+                    text = "Back",
                     onClick = { vm.setOnboardingStep(state.onboardingStep - 1) },
-                    border = BorderStroke(1.dp, palette.borderStrong),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Back", color = palette.inkPrimary)
-                }
-            } else {
-                Spacer(Modifier.width(1.dp))
+                    modifier = Modifier.weight(1f),
+                )
             }
-
-            if (state.onboardingStep < 4) {
-                Button(
+            if (state.onboardingStep < stepTitles.lastIndex) {
+                CittaPrimaryButton(
+                    text = "Continue",
                     onClick = { vm.setOnboardingStep(state.onboardingStep + 1) },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Next", fontWeight = FontWeight.SemiBold)
-                }
+                    modifier = Modifier.weight(1f),
+                )
             } else {
-                Button(
+                CittaPrimaryButton(
+                    text = "Finish setup",
                     onClick = { vm.finishOnboarding() },
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text("Launch Citta", fontWeight = FontWeight.SemiBold)
-                }
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }
 }
 
 @Composable
-fun ThemePickerGrid(
-    selectedId: dev.tinkeringdao.citta.theme.CittaThemeId,
-    onSelect: (dev.tinkeringdao.citta.theme.CittaThemeId) -> Unit,
+fun ThemePickerList(
+    selectedId: CittaThemeId,
+    onSelect: (CittaThemeId) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CittaPalettes.all.forEach { p ->
+    val activePalette = LocalCittaPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .border(1.dp, activePalette.border, RoundedCornerShape(8.dp)),
+    ) {
+        CittaPalettes.all.forEachIndexed { idx, p ->
+            if (idx > 0) CittaHairline()
             val selected = p.id == selectedId
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = p.canvas,
-                border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) p.accent else p.border),
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onSelect(p.id) },
+                    .background(if (selected) activePalette.surfaceSubtle else activePalette.surface)
+                    .clickable { onSelect(p.id) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
-                    modifier = Modifier.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    // Miniature true-color tile showing canvas + border + brand mark
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(p.canvas)
+                            .border(1.dp, p.borderStrong, RoundedCornerShape(6.dp)),
+                    ) {
                         CittaBrandMark(
-                            size = 28.dp,
+                            size = 20.dp,
                             animate = false,
                             inkColor = p.inkPrimary,
                             coreColor = p.accent,
                             beaconColor = p.beacon,
                         )
-                        Column {
-                            Text(p.displayName, color = p.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text(p.subtitle, color = p.inkSecondary, fontSize = 11.sp)
-                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(Modifier.size(12.dp).background(p.border, RoundedCornerShape(3.dp)))
-                        Box(Modifier.size(12.dp).background(p.accent, RoundedCornerShape(3.dp)))
-                        Box(Modifier.size(12.dp).background(p.beacon, RoundedCornerShape(3.dp)))
+                    Column {
+                        Text(p.displayName, color = activePalette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(p.subtitle, color = activePalette.inkMuted, fontSize = 12.sp)
                     }
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Outlined.Check,
+                        contentDescription = "Selected theme",
+                        tint = activePalette.inkPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
-    }
-}
-
-@Composable
-fun OmarchyCard(
-    title: String,
-    subtitle: String? = null,
-    content: @Composable () -> Unit,
-) {
-    val palette = LocalCittaPalette.current
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = palette.surface,
-        border = BorderStroke(1.dp, palette.border),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = title,
-                color = palette.inkPrimary,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Text(
-                    text = subtitle,
-                    color = palette.inkMuted,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            content()
-        }
-    }
-}
-
-@Composable
-fun CittaTextField(
-    label: String,
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String = "",
-) {
-    val palette = LocalCittaPalette.current
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label, fontSize = 12.sp) },
-        placeholder = { Text(placeholder, color = palette.inkMuted, fontSize = 12.sp) },
-        singleLine = true,
-        shape = RoundedCornerShape(8.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = palette.accent,
-            unfocusedBorderColor = palette.border,
-            focusedTextColor = palette.inkPrimary,
-            unfocusedTextColor = palette.inkPrimary,
-            focusedLabelColor = palette.accent,
-            unfocusedLabelColor = palette.inkMuted,
-            cursorColor = palette.accent,
-        ),
-        modifier = Modifier.fillMaxWidth(),
-    )
-}
-
-@Composable
-fun BackendToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val palette = LocalCittaPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, color = palette.inkPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = palette.inkMuted, fontSize = 11.sp)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

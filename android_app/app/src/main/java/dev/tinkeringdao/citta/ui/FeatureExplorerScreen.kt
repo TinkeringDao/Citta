@@ -1,6 +1,6 @@
 package dev.tinkeringdao.citta.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,65 +9,65 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tinkeringdao.citta.theme.LocalCittaPalette
 
-private data class ExplorerTile(
+private data class ExplorerCapability(
     val id: String,
     val title: String,
-    val tag: String,
+    val subtitle: String,
     val defaultSample: String,
 )
 
-private val EXPLORER_TILES = listOf(
-    ExplorerTile(
+private val CAPABILITIES = listOf(
+    ExplorerCapability(
         id = "wake_command",
-        title = "Voice Wake Commands",
-        tag = "Hey Citta → Todo",
+        title = "Voice wake commands",
+        subtitle = "Say \"Hey Citta\" to create a grounded todo",
         defaultSample = "Hey Citta, remind me to renew the passport next Tuesday",
     ),
-    ExplorerTile(
+    ExplorerCapability(
         id = "action_items",
-        title = "Todos vs Waiting-On",
-        tag = "Grounded Extraction",
+        title = "Todos and waiting on",
+        subtitle = "Separate your commitments from others'",
         defaultSample = "Remind me to send the invoice before Friday. Sam promised to send the final CAD drawing.",
     ),
-    ExplorerTile(
+    ExplorerCapability(
         id = "ask_recall",
-        title = "Ask Citta Recall",
-        tag = "4-Way Hybrid RRF",
+        title = "Hybrid memory search",
+        subtitle = "Keyword, German fold, and multilingual vectors",
         defaultSample = "passport renewal",
     ),
-    ExplorerTile(
+    ExplorerCapability(
         id = "ble_custody",
-        title = "Omi BLE & SD Custody",
-        tag = "Zero-Loss 3-Tier",
+        title = "Omi BLE and SD custody",
+        subtitle = "Zero-loss capture when away from your phone",
         defaultSample = "",
     ),
-    ExplorerTile(
+    ExplorerCapability(
         id = "phone_mic",
-        title = "Phone-Mic Capture",
-        tag = "No Hardware Needed",
+        title = "Phone microphone mode",
+        subtitle = "Use Citta end-to-end without a wearable",
         defaultSample = "",
     ),
-    ExplorerTile(
+    ExplorerCapability(
         id = "models_memory",
-        title = "Models & Memory Stack",
-        tag = "Modular Self-Host",
+        title = "Modular models and storage",
+        subtitle = "SQLite default, optional Hindsight, Qdrant, MCP",
         defaultSample = "",
     ),
 )
@@ -82,85 +82,79 @@ fun FeatureExplorerTab(
         mutableStateOf(state.explorerSampleInput)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        OmarchyCard(
-            title = "Interactive Feature Explorer",
-            subtitle = "Tap any function to see what it does · 100% isolated sandbox (0 DB writes)",
+    Column(verticalArrangement = Arrangement.spacedBy(22.dp)) {
+        CittaSection(
+            title = "Capabilities",
+            trailing = {
+                Text("Sandbox only", color = palette.inkMuted, fontSize = 12.sp)
+            },
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EXPLORER_TILES.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        pair.forEach { tile ->
-                            val active = state.activeExplorerFeature == tile.id
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (active) palette.surfaceRaised else palette.canvas,
-                                border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clickable {
-                                        sampleDraft = tile.defaultSample
-                                        vm.runExplorerFeature(tile.id, tile.defaultSample)
-                                    },
-                            ) {
-                                Column(modifier = Modifier.padding(11.dp)) {
-                                    Text(
-                                        text = tile.title,
-                                        color = palette.inkPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(
-                                        text = tile.tag,
-                                        color = if (active) palette.accent else palette.inkMuted,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                    )
-                                }
-                            }
+            CAPABILITIES.forEachIndexed { idx, cap ->
+                if (idx > 0) CittaHairline()
+                val active = state.activeExplorerFeature == cap.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(if (active) palette.surfaceSubtle else palette.surface)
+                        .clickable {
+                            sampleDraft = cap.defaultSample
+                            vm.runExplorerFeature(cap.id, cap.defaultSample)
                         }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = cap.title,
+                            color = palette.inkPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = cap.subtitle,
+                            color = palette.inkMuted,
+                            fontSize = 12.sp,
+                        )
                     }
+                    Icon(
+                        imageVector = Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = if (active) palette.inkPrimary else palette.inkMuted,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
 
         val supportsTextInput = state.activeExplorerFeature in setOf("wake_command", "action_items", "ask_recall")
         if (supportsTextInput) {
-            OmarchyCard(title = "Try Your Own Phrase") {
-                CittaTextField(
-                    label = "Sample spoken phrase or recall query",
-                    value = sampleDraft,
-                    onValueChange = { sampleDraft = it },
-                )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { vm.runExplorerFeature(state.activeExplorerFeature, sampleDraft) },
-                        colors = ButtonDefaults.buttonColors(containerColor = palette.accent),
-                        shape = RoundedCornerShape(8.dp),
-                    ) {
-                        Text("Run Sandbox Test", fontWeight = FontWeight.SemiBold)
-                    }
-                    if (state.activeExplorerFeature == "wake_command") {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = palette.surfaceRaised,
-                            border = BorderStroke(1.dp, palette.border),
-                            modifier = Modifier.clickable {
-                                val de = "Erinnere mich daran, am Montag die Steuerbelege hochzuladen"
-                                sampleDraft = de
-                                vm.runExplorerFeature("wake_command", de)
-                            },
-                        ) {
-                            Text(
-                                text = "Try German",
-                                color = palette.inkSecondary,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            CittaSection(title = "Try a phrase") {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CittaFlatInput(
+                        label = "Input",
+                        value = sampleDraft,
+                        onValueChange = { sampleDraft = it },
+                        singleLine = false,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CittaPrimaryButton(
+                            text = "Test in sandbox",
+                            onClick = { vm.runExplorerFeature(state.activeExplorerFeature, sampleDraft) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (state.activeExplorerFeature == "wake_command") {
+                            CittaSecondaryButton(
+                                text = "German sample",
+                                onClick = {
+                                    val de = "Erinnere mich daran, am Montag die Steuerbelege hochzuladen"
+                                    sampleDraft = de
+                                    vm.runExplorerFeature("wake_command", de)
+                                },
                             )
                         }
                     }
@@ -169,34 +163,33 @@ fun FeatureExplorerTab(
         }
 
         state.explorerResult?.let { res ->
-            OmarchyCard(
+            CittaSection(
                 title = res.title,
-                subtitle = if (res.isLiveNode) "LIVE NODE SANDBOX · ZERO DB WRITES" else "LOCAL PREVIEW · ZERO DB WRITES",
+                trailing = {
+                    Text(
+                        text = if (res.isLiveNode) "Live node" else "Offline preview",
+                        color = palette.inkMuted,
+                        fontSize = 12.sp,
+                    )
+                },
             ) {
-                Text(
-                    text = res.summary,
-                    color = palette.inkPrimary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                )
-                Spacer(Modifier.height(10.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    res.details.forEach { line ->
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = palette.canvas,
-                            border = BorderStroke(1.dp, palette.border),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                text = line,
-                                color = palette.inkSecondary,
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text(
+                        text = res.summary,
+                        color = palette.inkPrimary,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    )
+                }
+                res.details.forEach { line ->
+                    CittaHairline()
+                    Text(
+                        text = line,
+                        color = palette.inkSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
                 }
             }
         }

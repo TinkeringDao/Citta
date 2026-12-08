@@ -1,16 +1,16 @@
 package dev.tinkeringdao.citta.brand
 
 import android.provider.Settings
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,13 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -40,7 +40,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.tinkeringdao.citta.theme.LocalCittaPalette
 
-/** Exact Concept A ("Sculpted Aperture") master vector contour on a 256x256 grid. */
+/** Exact Concept A ("Sculpted Aperture") pure-vector contour on a 256x256 grid. */
 private const val APERTURE_SVG_PATH =
     "M 182.09 177.61 Q 168.84 186.14 162.32 188.71 Q 155.79 191.28 149.04 192.43 " +
         "Q 142.28 193.58 135.54 193.3 Q 128.8 193.03 122.28 191.37 Q 115.76 189.71 109.65 186.74 " +
@@ -59,9 +59,14 @@ private const val APERTURE_SVG_PATH =
         "Q 146.5 225.04 156.25 222.11 Q 166 219.19 174.76 214.2 Q 183.53 209.22 190.3 202.79 " +
         "L 197.06 196.36 A 12 12 0 0 0 182.09 177.61 Z"
 
+/**
+ * Architectural Concept A mark: rock-solid sculpted 'c' and Thought Core dot
+ * (zero blur halos, zero size wobble) with a whisper-quiet 4.8s opacity breath
+ * solely on the outer Recall Beacon dot.
+ */
 @Composable
 fun CittaBrandMark(
-    size: Dp = 36.dp,
+    size: Dp = 30.dp,
     animate: Boolean = true,
     inkColor: Color = LocalCittaPalette.current.inkPrimary,
     coreColor: Color = LocalCittaPalette.current.accent,
@@ -82,47 +87,33 @@ fun CittaBrandMark(
     }
     val aperturePath = remember { PathParser().parsePathString(APERTURE_SVG_PATH).toPath() }
 
-    val corePulse: Float
     val beaconAlpha: Float
     if (animate && !reducedMotion) {
-        val transition = rememberInfiniteTransition(label = "citta-mark-loop")
-        val p by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
+        val transition = rememberInfiniteTransition(label = "citta-beacon")
+        val a by transition.animateFloat(
+            initialValue = 0.36f,
+            targetValue = 0.92f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 3600, easing = FastOutSlowInEasing),
+                animation = tween(durationMillis = 4800, easing = LinearOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse,
             ),
-            label = "core-breath",
+            label = "beacon-opacity",
         )
-        corePulse = p
-        beaconAlpha = 1f - (p * 0.42f)
+        beaconAlpha = a
     } else {
-        corePulse = 0.5f
-        beaconAlpha = 0.92f
+        beaconAlpha = 0.85f
     }
 
     Canvas(modifier = modifier.size(size)) {
         val sx = this.size.width / 256f
         val sy = this.size.height / 256f
         withTransform({ scale(sx, sy, pivot = Offset.Zero) }) {
-            // Sculpted lowercase 'c' aperture
             drawPath(path = aperturePath, color = inkColor)
-
-            // Calm ambient halo breathing behind Thought Core
-            val haloRadius = 24f + (10f * corePulse)
-            drawCircle(
-                color = coreColor.copy(alpha = 0.10f + 0.20f * corePulse),
-                radius = haloRadius,
-                center = Offset(144f, 128f),
-            )
-            // Signature Thought Core dot
             drawCircle(
                 color = coreColor,
-                radius = 22.5f + (2.2f * corePulse),
+                radius = 23.5f,
                 center = Offset(144f, 128f),
             )
-            // Outer Recall Beacon dot (counter-phased quiet glow)
             drawCircle(
                 color = beaconColor.copy(alpha = beaconAlpha),
                 radius = 12f,
@@ -150,73 +141,67 @@ fun CittaTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Left: Sculpted Aperture mark + lowercase 'citta' + tagline
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CittaBrandMark(size = 38.dp, animate = true)
+            CittaBrandMark(size = 30.dp, animate = true)
             Spacer(modifier = Modifier.width(10.dp))
             Column {
                 Text(
                     text = "citta",
                     color = palette.inkPrimary,
-                    fontSize = 23.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
-                    letterSpacing = (-0.5).sp,
+                    letterSpacing = (-0.4).sp,
                 )
                 Text(
                     text = "never forget your mind",
                     color = palette.inkMuted,
                     fontSize = 11.sp,
-                    letterSpacing = 0.2.sp,
                 )
             }
         }
 
-        // Right: quick theme cycler + compact 1dp-bordered connection/battery pill
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = palette.surface,
-                border = BorderStroke(1.dp, palette.border),
-                modifier = Modifier.clickable(onClick = onCycleThemeClick),
+            val dotColor = if (isConnected) palette.success else palette.inkMuted
+            val batteryPart = when {
+                batteryPercent == null -> ""
+                isCharging -> " $batteryPercent%+"
+                else -> " $batteryPercent%"
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onRefreshClick)
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+            ) {
+                Canvas(modifier = Modifier.size(6.dp)) {
+                    drawCircle(color = dotColor)
+                }
+                Text(
+                    text = "$statusLabel$batteryPart",
+                    color = palette.inkSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onCycleThemeClick),
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Palette,
                     contentDescription = "Switch theme",
                     tint = palette.inkSecondary,
-                    modifier = Modifier.padding(7.dp).size(16.dp),
+                    modifier = Modifier.size(18.dp),
                 )
-            }
-
-            val dotColor = if (isConnected) palette.success else palette.warning
-            val batteryPart = when {
-                batteryPercent == null -> ""
-                isCharging -> " · ⚡$batteryPercent%"
-                else -> " · $batteryPercent%"
-            }
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = palette.surface,
-                border = BorderStroke(1.dp, if (isConnected) palette.borderStrong else palette.border),
-                modifier = Modifier.clickable(onClick = onRefreshClick),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Canvas(modifier = Modifier.size(7.dp)) {
-                        drawCircle(color = dotColor)
-                    }
-                    Text(
-                        text = "$statusLabel$batteryPart",
-                        color = palette.inkPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
             }
         }
     }
