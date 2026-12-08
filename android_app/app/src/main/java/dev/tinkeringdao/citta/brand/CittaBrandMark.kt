@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -131,6 +132,7 @@ fun CittaTopBar(
     batteryPercent: Int?,
     onRefreshClick: () -> Unit,
     onCycleThemeClick: () -> Unit,
+    onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalCittaPalette.current
@@ -199,6 +201,21 @@ fun CittaTopBar(
                 Icon(
                     imageVector = Icons.Outlined.Palette,
                     contentDescription = "Switch theme",
+                    tint = palette.inkSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onSettingsClick),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "Settings",
                     tint = palette.inkSecondary,
                     modifier = Modifier.size(18.dp),
                 )

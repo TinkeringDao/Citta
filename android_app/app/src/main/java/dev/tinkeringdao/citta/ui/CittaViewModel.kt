@@ -37,7 +37,7 @@ enum class MainTab(val label: String) {
     TASKS("Tasks"),
     EXPLORE("Explore"),
     MODELS("Models"),
-    NODE("Node"),
+    SETTINGS("Settings"),
 }
 
 data class ExplorerSandboxResult(
@@ -199,7 +199,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                 isOfflineExplorerMode = true,
                 statusLabel = "Explorer",
                 activeTab = MainTab.EXPLORE,
-                bannerMessage = "Offline Explorer active — pair a Docker Citta Node anytime from the Node tab.",
+                bannerMessage = "Offline Explorer active — pair a Docker Citta Node anytime from Settings.",
             )
         }
         runExplorerFeature("wake_command", _state.value.explorerSampleInput)

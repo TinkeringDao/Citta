@@ -20,10 +20,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,7 +51,7 @@ private fun MainTab.icon(): ImageVector = when (this) {
     MainTab.TASKS -> Icons.Outlined.CheckCircle
     MainTab.EXPLORE -> Icons.Outlined.Explore
     MainTab.MODELS -> Icons.Outlined.Tune
-    MainTab.NODE -> Icons.Outlined.Dns
+    MainTab.SETTINGS -> Icons.Outlined.Settings
 }
 
 @Composable
@@ -72,6 +72,7 @@ fun CittaMainScreen(
                     batteryPercent = state.pendantBattery,
                     onRefreshClick = { vm.refreshAll() },
                     onCycleThemeClick = { vm.cycleTheme() },
+                    onSettingsClick = { vm.selectTab(MainTab.SETTINGS) },
                 )
                 HorizontalDivider(thickness = 1.dp, color = palette.border)
             }
@@ -139,7 +140,7 @@ fun CittaMainScreen(
                 MainTab.TASKS -> TasksTab(state, vm)
                 MainTab.EXPLORE -> FeatureExplorerTab(state, vm)
                 MainTab.MODELS -> ModelsAndMemoryTab(state, vm)
-                MainTab.NODE -> NodeSettingsTab(state, vm)
+                MainTab.SETTINGS -> NodeSettingsTab(state, vm)
             }
         }
     }
