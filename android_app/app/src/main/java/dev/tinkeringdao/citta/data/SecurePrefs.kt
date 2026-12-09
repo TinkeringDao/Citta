@@ -67,11 +67,24 @@ class SecurePrefs(context: Context) {
 
     fun isOnboardingCompleted(): Boolean = prefs.getBoolean(KEY_ONBOARDED, false)
 
+    fun savePairedOmiMac(mac: String) {
+        prefs.edit().putString(KEY_PAIRED_OMI_MAC, mac.trim().uppercase()).apply()
+    }
+
+    fun pairedOmiMac(): String = prefs.getString(KEY_PAIRED_OMI_MAC, "") ?: ""
+
+    fun setBleRelayEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BLE_RELAY_ENABLED, enabled).apply()
+    }
+
+    fun isBleRelayEnabled(): Boolean = prefs.getBoolean(KEY_BLE_RELAY_ENABLED, false)
+
     fun clearSession() {
         prefs.edit()
             .remove(KEY_TOKEN_CT)
             .remove(KEY_TOKEN_IV)
             .putBoolean(KEY_ONBOARDED, false)
+            .putBoolean(KEY_BLE_RELAY_ENABLED, false)
             .apply()
     }
 
@@ -104,5 +117,7 @@ class SecurePrefs(context: Context) {
         private const val KEY_TS_URL = "tailscale_url"
         private const val KEY_THEME = "theme_id"
         private const val KEY_ONBOARDED = "onboarded"
+        private const val KEY_PAIRED_OMI_MAC = "paired_omi_mac"
+        private const val KEY_BLE_RELAY_ENABLED = "ble_relay_enabled"
     }
 }

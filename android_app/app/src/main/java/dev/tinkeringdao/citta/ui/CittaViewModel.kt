@@ -1,19 +1,22 @@
 package dev.tinkeringdao.citta.ui
 
 import android.app.Application
+import android.content.Intent
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.tinkeringdao.citta.ble.OmiRelayService
 import dev.tinkeringdao.citta.data.CatalogModelDto
 import dev.tinkeringdao.citta.data.CittaEndpointPolicy
 import dev.tinkeringdao.citta.data.CittaRepository
+import dev.tinkeringdao.citta.data.CustodySpoolStore
 import dev.tinkeringdao.citta.data.EpisodeDto
-import dev.tinkeringdao.citta.data.HardwarePresetDto
 import dev.tinkeringdao.citta.data.MemoryItemDto
 import dev.tinkeringdao.citta.data.SecurePrefs
 import dev.tinkeringdao.citta.data.TodoItemDto
 import dev.tinkeringdao.citta.data.WaitingOnDto
 import dev.tinkeringdao.citta.theme.CittaThemeId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,8 +60,14 @@ data class CittaUiState(
     val tailscaleUrl: String = "",
     val ownerName: String = "Owner",
     val nodeName: String = "Citta Node",
+    val omiRelayRunning: Boolean = false,
     val omiConnected: Boolean = false,
     val omiSyncing: Boolean = false,
+    val omiDeviceName: String = "Omi CV1",
+    val omiFirmwareRev: String = "",
+    val omiRingUnread: Long = 0L,
+    val omiSpooledBatches: Int = 0,
+    val omiStatusNote: String = "Standby",
     val pendantBattery: Int? = null,
     val pendantCharging: Boolean = false,
 
@@ -99,33 +108,6 @@ data class CittaUiState(
     val lastExportPreview: String? = null,
 ) {
     companion object {
-        val DEFAULT_PRESETS = listOf(
-            HardwarePresetDto(
-                id = "lite-cpu",
-                name = "Lite CPU (4–8 GB RAM)",
-                tagline = "Parakeet v3 (25 EU langs) + sqlite-vec + Gemma 3 1B",
-                min_ram_gb = 4,
-                llm_mode = "local",
-                notes = "Ideal for Raspberry Pi 5 or 4–8 GB mini-PCs.",
-            ),
-            HardwarePresetDto(
-                id = "multilingual-cpu",
-                name = "Multilingual CPU (8–16 GB RAM)",
-                tagline = "Parakeet v3 + IndicConformer (22 Indian langs) + IndicTrans2 + Gemma 4 E2B",
-                min_ram_gb = 8,
-                llm_mode = "local",
-                notes = "100% offline multilingual accuracy on pure CPU.",
-            ),
-            HardwarePresetDto(
-                id = "gpu-byok",
-                name = "GPU / External BYOK",
-                tagline = "Local speech & sqlite-vec + NVIDIA GPU, Ollama, or OpenAI-compatible API",
-                min_ram_gb = 4,
-                llm_mode = "byok",
-                notes = "Keep audio local while routing reasoning to your preferred endpoint.",
-            ),
-        )
-
         val DEFAULT_MODELS = listOf(
             CatalogModelDto("parakeet-tdt-0.6b-v3-int8", "asr", "NVIDIA Parakeet-TDT 0.6B v3 (INT8)", "25 European languages on CPU", 640, 2, "CC-BY-4.0", recommended = true),
             CatalogModelDto("faster-whisper-small", "asr", "Whisper Small (INT8)", "99 languages fallback ASR", 480, 2, "MIT"),
@@ -156,6 +138,30 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<CittaUiState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            OmiRelayService.state.collect { relay ->
+                _state.update { cur ->
+                    cur.copy(
+                        omiRelayRunning = relay.running,
+                        omiConnected = relay.bleConnected,
+                        omiSyncing = relay.ringSyncActive,
+                        omiDeviceName = relay.deviceName,
+                        omiFirmwareRev = relay.firmwareRev,
+                        omiRingUnread = relay.ringUnreadRecords,
+                        omiSpooledBatches = relay.spooledBatches,
+                        omiStatusNote = relay.statusNote,
+                        pendantBattery = relay.batteryLevel,
+                        pendantCharging = relay.isCharging,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val pending = runCatching { CustodySpoolStore(getApplication()).countPending() }.getOrDefault(0)
+            if (pending > 0) {
+                _state.update { it.copy(omiSpooledBatches = pending) }
+            }
+        }
         if (_state.value.isPaired) {
             refreshAll()
         } else {
@@ -414,7 +420,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                     json.decodeFromJsonElement(CatalogModelDto.serializer(), it)
                 } ?: cur.catalogModels
 
-                val isTailscale = activeBase.contains(".ts.net") || activeBase.contains("100.")
+                val isTailscale = CittaEndpointPolicy.isTailscaleUrl(activeBase)
                 _state.update {
                     it.copy(
                         isBusy = false,
@@ -443,18 +449,83 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleOmiConnection() {
-        _state.update { cur ->
-            val next = !cur.omiConnected
-            cur.copy(
-                omiConnected = next,
-                bannerMessage = if (next) "Scanning for Omi CV1 BLE pendant..." else "Omi BLE capture paused.",
+    fun startOmiRelay() {
+        val app = getApplication<Application>()
+        prefs.setBleRelayEnabled(true)
+        val intent = Intent(app, OmiRelayService::class.java).apply {
+            action = OmiRelayService.ACTION_START_RELAY
+            val savedMac = prefs.pairedOmiMac()
+            if (savedMac.isNotBlank()) {
+                putExtra(OmiRelayService.EXTRA_DEVICE_MAC, savedMac)
+            }
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                app.startForegroundService(intent)
+            } else {
+                app.startService(intent)
+            }
+            _state.update { it.copy(bannerMessage = null) }
+        }.onFailure { err ->
+            _state.update { it.copy(bannerMessage = "Could not start BLE relay: ${err.message}") }
+        }
+    }
+
+    fun pauseOmiRelay() {
+        val app = getApplication<Application>()
+        prefs.setBleRelayEnabled(false)
+        val intent = Intent(app, OmiRelayService::class.java).apply {
+            action = OmiRelayService.ACTION_STOP_RELAY
+        }
+        runCatching { app.startService(intent) }
+        _state.update { it.copy(bannerMessage = "Omi BLE capture paused.") }
+    }
+
+    fun onBlePermissionsDenied() {
+        _state.update {
+            it.copy(
+                bannerMessage = "Nearby devices (Bluetooth) permissions are required to scan and connect to Omi CV1.",
             )
         }
     }
 
     fun triggerOmiSdSync() {
-        _state.update { it.copy(bannerMessage = if (it.isPaired) "SD ring catch-up requested from Omi CV1." else "Pair a Citta Node first to sync Omi SD recordings.") }
+        val cur = _state.value
+        if (!cur.omiConnected) {
+            _state.update {
+                it.copy(bannerMessage = "Connect your Omi CV1 pendant first to sync SD card recordings.")
+            }
+            return
+        }
+        val app = getApplication<Application>()
+        val intent = Intent(app, OmiRelayService::class.java).apply {
+            action = OmiRelayService.ACTION_SYNC_RING_NOW
+        }
+        runCatching { app.startService(intent) }
+        _state.update {
+            it.copy(
+                bannerMessage = if (cur.isPaired) {
+                    "SD card ring catch-up started."
+                } else {
+                    "Draining Omi SD card to local phone spool (pair a Citta Node anytime to upload)."
+                },
+            )
+        }
+    }
+
+    fun triggerFindPendant() {
+        if (!_state.value.omiConnected) {
+            _state.update {
+                it.copy(bannerMessage = "Connect your Omi CV1 pendant first to send a haptic buzz.")
+            }
+            return
+        }
+        val app = getApplication<Application>()
+        val intent = Intent(app, OmiRelayService::class.java).apply {
+            action = OmiRelayService.ACTION_FIND_PENDANT
+        }
+        runCatching { app.startService(intent) }
+        _state.update { it.copy(bannerMessage = "Haptic buzz sent to Omi pendant.") }
     }
 
     fun askCitta(question: String) {
@@ -607,6 +678,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun unpairNode() {
+        pauseOmiRelay()
         prefs.clearSession()
         _state.update {
             it.copy(

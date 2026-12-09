@@ -4,13 +4,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
@@ -57,6 +61,34 @@ object CittaEndpointPolicy {
             if (a == 100 && b in 64..127) return true // RFC 6598 Tailscale CGNAT
         }
         return false
+    }
+
+    fun isTailscaleUrl(rawUrl: String): Boolean {
+        val uri = try {
+            URI(rawUrl.trim())
+        } catch (_: Exception) {
+            return false
+        }
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        if (host.endsWith(".ts.net")) return true
+        val octets = host.split(".")
+        if (octets.size == 4 && octets.all { it.toIntOrNull() in 0..255 }) {
+            val a = octets[0].toInt()
+            val b = octets[1].toInt()
+            return a == 100 && b in 64..127
+        }
+        return false
+    }
+
+    fun toWebSocketUrl(baseUrl: String, path: String): String? {
+        val clean = baseUrl.trim().trimEnd('/')
+        if (!isAllowedUrl(clean)) return null
+        val wsBase = when {
+            clean.startsWith("https://", ignoreCase = true) -> "wss://" + clean.substring(8)
+            clean.startsWith("http://", ignoreCase = true) -> "ws://" + clean.substring(7)
+            else -> return null
+        }
+        return "$wsBase$path"
     }
 
     fun parsePairingUri(rawInput: String): PairingPayload? {
@@ -135,16 +167,6 @@ data class CatalogModelDto(
 )
 
 @Serializable
-data class HardwarePresetDto(
-    val id: String,
-    val name: String,
-    val tagline: String,
-    val min_ram_gb: Int = 4,
-    val llm_mode: String = "local",
-    val notes: String = "",
-)
-
-@Serializable
 data class PairClaimResponse(
     val token: String,
     val token_id: String,
@@ -158,6 +180,21 @@ class CittaRepository(
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
+
+    private val probeClient = OkHttpClient.Builder()
+        .connectTimeout(1500, TimeUnit.MILLISECONDS)
+        .readTimeout(3000, TimeUnit.MILLISECONDS)
+        .writeTimeout(3000, TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .build()
+
+    private val streamClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .followRedirects(false)
         .build()
 
@@ -281,5 +318,88 @@ class CittaRepository(
     suspend fun getMarkdownExport(lanUrl: String, tailscaleUrl: String, token: String): String {
         val (_, text) = executeWithFailover(lanUrl, tailscaleUrl, "/v1/export/markdown", token, method = "GET")
         return text
+    }
+
+    /**
+     * Probes allowed LAN and Tailscale endpoints via `/healthz` and returns `(baseUrl, routeLabel)`
+     * for the first reachable Citta Node, or `null` if offline.
+     */
+    suspend fun probeReachableEndpoint(
+        lanUrl: String,
+        tailscaleUrl: String,
+    ): Pair<String, String>? = withContext(Dispatchers.IO) {
+        val bases = candidateBases(lanUrl, tailscaleUrl)
+        for (base in bases) {
+            val ok = runCatching {
+                val req = Request.Builder().url("$base/healthz").get().build()
+                probeClient.newCall(req).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+            if (ok) {
+                val label = if (CittaEndpointPolicy.isTailscaleUrl(base)) "Tailscale" else "LAN"
+                return@withContext base to label
+            }
+        }
+        null
+    }
+
+    /**
+     * Uploads one spooled Gen-3 SD ring custody batch to `POST /v1/audio/ring-batch` with
+     * Bearer authentication and automatic LAN -> Tailscale failover. Returns the active base URL
+     * on HTTP 2xx ACK, or `null` if delivery failed (keeping the batch safely in SQLite spool).
+     */
+    suspend fun uploadRingBatch(
+        lanUrl: String,
+        tailscaleUrl: String,
+        token: String,
+        batch: SpooledRingBatch,
+    ): String? = withContext(Dispatchers.IO) {
+        if (token.isBlank()) return@withContext null
+        if (batch.recordsB64.isEmpty()) return@withContext ""
+        val safeRingId = if (batch.ringId >= 0L) batch.ringId else (batch.ringId and Long.MAX_VALUE)
+        val safeStartSeq = batch.startSeq.coerceAtLeast(0L)
+        val safeEndSeq = maxOf(safeStartSeq, batch.endSeq)
+        val body = buildJsonObject {
+            put("device_id", batch.deviceId.ifBlank { "omi-cv1" })
+            put("ring_id", safeRingId)
+            put("start_seq", safeStartSeq)
+            put("end_seq", safeEndSeq)
+            put("records_b64", JsonArray(batch.recordsB64.map { JsonPrimitive(it) }))
+            put("connect_utc", batch.connectUtc.coerceAtLeast(0L))
+            put("current_uptime_sec", batch.uptimeSec.coerceAtLeast(0))
+        }.toString()
+
+        val bases = candidateBases(lanUrl, tailscaleUrl)
+        for (base in bases) {
+            val req = Request.Builder()
+                .url("$base/v1/audio/ring-batch")
+                .header("Authorization", "Bearer $token")
+                .post(body.toRequestBody(jsonMedia))
+                .build()
+            val delivered = runCatching {
+                streamClient.newCall(req).execute().use { it.isSuccessful }
+            }.getOrDefault(false)
+            if (delivered) return@withContext base
+        }
+        null
+    }
+
+    /**
+     * Opens an authenticated live audio WebSocket (`WS /v1/audio/stream`) to the active
+     * reachable Citta Node using strictly the `Authorization: Bearer` header.
+     */
+    suspend fun openAudioStreamWebSocket(
+        lanUrl: String,
+        tailscaleUrl: String,
+        token: String,
+        listener: WebSocketListener,
+    ): Pair<String, WebSocket>? {
+        if (token.isBlank()) return null
+        val (base, _) = probeReachableEndpoint(lanUrl, tailscaleUrl) ?: return null
+        val wsUrl = CittaEndpointPolicy.toWebSocketUrl(base, "/v1/audio/stream") ?: return null
+        val req = Request.Builder()
+            .url(wsUrl)
+            .header("Authorization", "Bearer $token")
+            .build()
+        return base to streamClient.newWebSocket(req, listener)
     }
 }

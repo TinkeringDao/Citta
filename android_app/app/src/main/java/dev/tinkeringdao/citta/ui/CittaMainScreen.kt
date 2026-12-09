@@ -58,6 +58,9 @@ private fun MainTab.icon(): ImageVector = when (this) {
 fun CittaMainScreen(
     state: CittaUiState,
     vm: CittaViewModel,
+    onToggleOmiClick: () -> Unit = {
+        if (state.omiConnected || state.omiRelayRunning) vm.pauseOmiRelay() else vm.startOmiRelay()
+    },
 ) {
     val palette = LocalCittaPalette.current
 
@@ -136,7 +139,7 @@ fun CittaMainScreen(
             }
 
             when (state.activeTab) {
-                MainTab.MIND -> MindTab(state, vm)
+                MainTab.MIND -> MindTab(state, vm, onToggleOmiClick)
                 MainTab.TASKS -> TasksTab(state, vm)
                 MainTab.EXPLORE -> FeatureExplorerTab(state, vm)
                 MainTab.MODELS -> ModelsAndMemoryTab(state, vm)
@@ -147,15 +150,25 @@ fun CittaMainScreen(
 }
 
 @Composable
-private fun MindTab(state: CittaUiState, vm: CittaViewModel) {
+private fun MindTab(
+    state: CittaUiState,
+    vm: CittaViewModel,
+    onToggleOmiClick: () -> Unit,
+) {
     val palette = LocalCittaPalette.current
     var query by remember { mutableStateOf(state.askQuery) }
 
     CittaSection(
         title = "Omi pendant",
         trailing = {
+            val statusText = when {
+                state.omiSyncing -> "Syncing SD"
+                state.omiConnected -> "Streaming BLE"
+                state.omiRelayRunning -> "Scanning"
+                else -> "Standby"
+            }
             Text(
-                text = if (state.omiConnected) "Streaming BLE" else "Standby",
+                text = statusText,
                 color = if (state.omiConnected) palette.success else palette.inkMuted,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
@@ -166,8 +179,18 @@ private fun MindTab(state: CittaUiState, vm: CittaViewModel) {
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            val telemetryParts = buildList {
+                if (state.omiConnected && state.omiFirmwareRev.isNotBlank()) add("FW ${state.omiFirmwareRev}")
+                if (state.omiRingUnread > 0L) add("${state.omiRingUnread} SD pending")
+                if (state.omiSpooledBatches > 0) add("${state.omiSpooledBatches} spooled")
+            }
+            val summaryText = when {
+                telemetryParts.isNotEmpty() -> "${state.omiStatusNote} · ${telemetryParts.joinToString(" · ")}"
+                state.omiConnected || state.omiRelayRunning -> state.omiStatusNote
+                else -> "Live BLE Opus stream with Gen-3 SD card catch-up when away from your phone."
+            }
             Text(
-                text = "Live BLE Opus stream with Gen-3 SD card catch-up when away from your phone.",
+                text = summaryText,
                 color = palette.inkSecondary,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
@@ -177,16 +200,23 @@ private fun MindTab(state: CittaUiState, vm: CittaViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 CittaPrimaryButton(
-                    text = if (state.omiConnected) "Pause BLE" else "Connect Omi",
-                    onClick = { vm.toggleOmiConnection() },
+                    text = if (state.omiConnected || state.omiRelayRunning) "Pause BLE" else "Connect Omi",
+                    onClick = onToggleOmiClick,
                     modifier = Modifier.weight(1f),
                 )
                 CittaSecondaryButton(
-                    text = "Sync SD card",
+                    text = if (state.omiSyncing) "Syncing..." else "Sync SD card",
                     onClick = { vm.triggerOmiSdSync() },
+                    enabled = !state.omiSyncing,
                     modifier = Modifier.weight(1f),
                 )
             }
+            CittaSecondaryButton(
+                text = "Find pendant",
+                onClick = { vm.triggerFindPendant() },
+                enabled = state.omiConnected,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 
@@ -580,7 +610,7 @@ private fun NodeSettingsTab(state: CittaUiState, vm: CittaViewModel) {
 
     CittaSection(title = "About") {
         Text(
-            text = "Citta 1.0 under Apache License 2.0. Independent clean-room interoperability for Based Hardware Omi CV1 hardware alongside phone microphone capture and open-weight speech and language runtimes.",
+            text = "Citta 1.0 under Apache License 2.0. Independent clean-room interoperability for Based Hardware Omi CV1 hardware and open-weight speech and language runtimes.",
             color = palette.inkMuted,
             fontSize = 12.sp,
             lineHeight = 18.sp,
