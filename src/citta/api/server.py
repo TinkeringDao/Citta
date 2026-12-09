@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import json
 import logging
 import os
 import threading
@@ -9,7 +12,6 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any
 
-import numpy as np
 import uvicorn
 from fastapi import (
     Depends,
@@ -29,6 +31,7 @@ from pydantic import BaseModel, Field
 
 from citta import __version__
 from citta.api.mdns import MdnsAnnouncer
+from citta.audio import AudioPipeline, decode_audio_bytes
 from citta.config import RuntimePaths, SettingsStore
 from citta.intelligence import extract_deterministic, extract_with_llm
 from citta.memory import (
@@ -38,6 +41,8 @@ from citta.memory import (
     handle_mcp_request,
 )
 from citta.models import CATALOG_BY_ID, PRESETS_BY_ID, ModelManager, ModelSecurityError
+from citta.protocol.packet_assembler import AssembledOpusFrame, OmiPacketAssembler
+from citta.protocol.ring_custody import RING_RECORD_BYTES, unpack_ring_record
 from citta.security import (
     DevicePrincipal,
     EgressBlockedError,
@@ -116,6 +121,30 @@ class SandboxTestRequest(BaseModel):
     sample_text: str = Field(default="", max_length=2000)
 
 
+class RingBatchRequest(BaseModel):
+    device_id: str = Field(default="omi-cv1", min_length=1, max_length=128)
+    ring_id: int = Field(..., ge=0)
+    start_seq: int | None = Field(default=None, ge=0)
+    end_seq: int | None = Field(default=None, ge=0)
+    new_read_seq: int | None = Field(default=None, ge=0)
+    firmware_revision: str = Field(default="", max_length=32)
+    records_b64: list[str] = Field(default_factory=list, max_length=512)
+    records_hex: list[str] = Field(default_factory=list, max_length=512)
+    opus_frames_b64: list[str] = Field(default_factory=list, max_length=8192)
+    connect_utc: int = Field(default=0, ge=0)
+    current_uptime_sec: int = Field(default=0, ge=0)
+    fallback_anchor_utc: int = Field(default=0, ge=0)
+    lang_hint: str = Field(default="", max_length=16)
+
+
+def _parse_ws_control(text: str) -> dict[str, Any] | None:
+    try:
+        parsed = json.loads(text)
+    except Exception:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 # ------------------------------------------------------------------
 # App Factory
 # ------------------------------------------------------------------
@@ -150,6 +179,14 @@ def create_app(
     ws_lock = threading.Lock()
     active_ws_count = {"count": 0}
     local_llm_url = os.getenv("CITTA_LOCAL_LLM_URL", "").strip()
+    audio_pipeline = AudioPipeline(
+        store=store,
+        settings_store=settings_store,
+        backend_registry=backend_registry,
+        models_dir=runtime_paths.models_dir,
+        local_llm_url=local_llm_url,
+        allow_private_egress=runtime_paths.allow_private_egress,
+    )
 
     mdns_announcer: MdnsAnnouncer | None = None
     bootstrap_challenge_holder: dict[str, Any] = {"challenge": None}
@@ -214,6 +251,9 @@ def create_app(
     app.state.store = store
     app.state.model_manager = model_manager
     app.state.backend_registry = backend_registry
+    app.state.audio_pipeline = audio_pipeline
+    app.state.speaker_gate = audio_pipeline.speaker_gate
+    app.state.asr_router = audio_pipeline.asr_router
     app.state.bootstrap_challenge = bootstrap_challenge_holder
 
     # ------------------------------------------------------------------
@@ -455,6 +495,8 @@ def create_app(
         if model.stage == "embedding":
             embedder.try_load(model_manager.model_dir(model))
             reload_info["embedding_backend"] = embedder.backend_name
+        elif model.stage in ("asr", "indic_asr", "translation", "voiceprint"):
+            reload_info["audio"] = audio_pipeline.reload_models()
         elif model.stage == "llm" and runtime_paths.llm_supervisor_url:
             try:
                 reload_info["supervisor"] = await model_manager.reload_llm_supervisor(model.id)
@@ -661,20 +703,24 @@ def create_app(
             raise HTTPException(status_code=400, detail="Audio clip too short for voiceprint enrollment.")
         cfg = settings_store.get()
         name = (speaker_name or cfg.owner_name).strip()[:64] or cfg.owner_name
-        # Derive deterministic normalized spectral summary placeholder if CAM++ ONNX is not loaded yet
-        pcm = np.frombuffer(raw[: len(raw) - (len(raw) % 2)], dtype=np.int16).astype(np.float32) / 32768.0
-        duration_sec = round(len(pcm) / 16000.0, 2)
-        emb = np.zeros(192, dtype=np.float32)
-        if pcm.size >= 192:
-            chunks = np.array_split(pcm, 192)
-            emb = np.array([float(np.sqrt(np.mean(c * c))) for c in chunks], dtype=np.float32)
-            norm = float(np.linalg.norm(emb)) or 1.0
-            emb = emb / norm
-        store.save_voiceprint(name, emb, duration_sec)
-        return {"enrolled": True, "speaker_name": name, "sample_seconds": duration_sec}
+        try:
+            pcm, _fmt = decode_audio_bytes(raw)
+            enrollment = audio_pipeline.speaker_gate.enroll_from_pcm(pcm, name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Could not decode audio clip for voiceprint enrollment.") from exc
+        store.save_voiceprint(enrollment.speaker_name, enrollment.embedding, enrollment.sample_seconds)
+        return {
+            "enrolled": True,
+            "speaker_name": enrollment.speaker_name,
+            "sample_seconds": enrollment.sample_seconds,
+            "backend": enrollment.backend,
+            "embedding_dim": int(enrollment.embedding.size),
+        }
 
     # ------------------------------------------------------------------
-    # Bounded Audio Upload & Authenticated WebSocket (Omi Opus + Phone Mic)
+    # Bounded Audio Upload, Gen-3 SD Ring Custody & Authenticated WebSocket
     # ------------------------------------------------------------------
     async def _read_bounded_upload(upload: UploadFile, max_bytes: int) -> bytes:
         chunks: list[bytes] = []
@@ -693,13 +739,172 @@ def create_app(
     async def ingest_audio(
         file: UploadFile = File(...),
         source: str = Query(default="phone_mic", pattern="^(omi_ble|omi_sd|phone_mic)$"),
+        audio_format: str = Query(default="", pattern="^(|wav|pcm16|pcm|opus)$"),
+        lang_hint: str = Query(default="", max_length=16),
+        bookmarked: bool = Query(default=False),
         _principal: DevicePrincipal = Depends(require_principal),
     ):
         raw = await _read_bounded_upload(file, MAX_UPLOAD_BYTES)
+        result = await audio_pipeline.process_audio_bytes(
+            raw,
+            source=source,
+            format_hint=audio_format,
+            lang_hint=lang_hint or None,
+            is_bookmarked=bookmarked,
+        )
         return {
             "accepted": True,
             "source": source,
             "bytes_received": len(raw),
+            **result.to_dict(),
+        }
+
+    @app.post("/v1/audio/ring-batch")
+    async def ingest_ring_batch(
+        req: RingBatchRequest,
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        total_records = len(req.records_b64) + len(req.records_hex)
+        if req.start_seq is not None and req.end_seq is not None:
+            eff_start_seq = req.start_seq
+            eff_end_seq = req.end_seq
+        elif req.new_read_seq is not None:
+            eff_end_seq = req.new_read_seq
+            eff_start_seq = (
+                req.start_seq
+                if req.start_seq is not None
+                else max(0, eff_end_seq - total_records)
+            )
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail="Ring batch requires either (start_seq, end_seq) or new_read_seq.",
+            )
+
+        if eff_end_seq < eff_start_seq:
+            raise HTTPException(status_code=400, detail="end_seq must be greater than or equal to start_seq.")
+
+        opus_frames: list[bytes] = []
+        button_markers: list[int] = []
+        timestamps: list[int] = []
+        total_decoded_bytes = 0
+
+        def _account_bytes(raw_bytes: bytes) -> bytes:
+            nonlocal total_decoded_bytes
+            total_decoded_bytes += len(raw_bytes)
+            if total_decoded_bytes > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Ring batch exceeds {MAX_UPLOAD_BYTES} byte limit.",
+                )
+            return raw_bytes
+
+        def _decode_b64_item(b64_val: str) -> bytes:
+            try:
+                decoded = base64.b64decode(b64_val.strip(), validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="Invalid base64 payload in ring batch.") from exc
+            return _account_bytes(decoded)
+
+        def _decode_hex_item(hex_val: str) -> bytes:
+            try:
+                decoded = bytes.fromhex(hex_val.strip())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid hex payload in ring batch.") from exc
+            return _account_bytes(decoded)
+
+        def _consume_record_bytes(raw_rec: bytes) -> None:
+            if not raw_rec:
+                return
+            if len(raw_rec) in (RING_RECORD_BYTES, RING_RECORD_BYTES + 1):
+                try:
+                    unpacked = unpack_ring_record(
+                        raw_rec,
+                        connect_utc=req.connect_utc,
+                        current_uptime_sec=req.current_uptime_sec,
+                        fallback_anchor_utc=req.fallback_anchor_utc,
+                    )
+                    opus_frames.extend(unpacked.opus_frames)
+                    button_markers.extend(unpacked.button_markers)
+                    if unpacked.timestamp_utc > 0:
+                        timestamps.append(unpacked.timestamp_utc)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            else:
+                opus_frames.append(raw_rec)
+
+        for raw_b64 in req.records_b64:
+            _consume_record_bytes(_decode_b64_item(raw_b64))
+
+        for raw_hex in req.records_hex:
+            _consume_record_bytes(_decode_hex_item(raw_hex))
+
+        for frame_b64 in req.opus_frames_b64:
+            frame_bytes = _decode_b64_item(frame_b64)
+            if frame_bytes:
+                opus_frames.append(frame_bytes)
+
+        claimed, existing = store.claim_ring_batch(
+            ring_id=req.ring_id,
+            start_seq=eff_start_seq,
+            end_seq=eff_end_seq,
+            device_id=req.device_id,
+            frame_count=len(opus_frames),
+        )
+        if not claimed:
+            return {
+                "accepted": True,
+                "deduplicated": True,
+                "status": "duplicate",
+                "device_id": req.device_id,
+                "ring_id": req.ring_id,
+                "start_seq": eff_start_seq,
+                "end_seq": eff_end_seq,
+                "existing_episode_id": existing["episode_id"] if existing else None,
+                "existing_status": existing["status"] if existing else "duplicate",
+            }
+
+        started_at = float(min(timestamps)) if timestamps else None
+        ended_at = float(max(timestamps)) if timestamps else None
+        try:
+            result = await audio_pipeline.process_opus_frames(
+                opus_frames,
+                source="omi_sd",
+                started_at=started_at,
+                ended_at=ended_at,
+                lang_hint=req.lang_hint or None,
+                is_bookmarked=bool(button_markers),
+                metadata={
+                    "device_id": req.device_id,
+                    "ring_id": req.ring_id,
+                    "start_seq": eff_start_seq,
+                    "end_seq": eff_end_seq,
+                    "firmware_revision": req.firmware_revision,
+                    "button_markers": button_markers,
+                },
+            )
+        except Exception:
+            store.release_ring_batch(req.ring_id, eff_start_seq, eff_end_seq)
+            raise
+
+        store.finalize_ring_batch(
+            ring_id=req.ring_id,
+            start_seq=eff_start_seq,
+            end_seq=eff_end_seq,
+            episode_id=result.episode["id"] if result.episode else None,
+            status=result.status,
+            frame_count=len(opus_frames),
+        )
+        return {
+            "accepted": True,
+            "deduplicated": False,
+            "device_id": req.device_id,
+            "ring_id": req.ring_id,
+            "start_seq": eff_start_seq,
+            "end_seq": eff_end_seq,
+            "frames_received": len(opus_frames),
+            "button_markers": button_markers,
+            **result.to_dict(),
         }
 
     @app.websocket("/v1/audio/stream")
@@ -725,6 +930,11 @@ def create_app(
                 return
             active_ws_count["count"] += 1
 
+        assembler = OmiPacketAssembler()
+        buffered_frames: list[AssembledOpusFrame] = []
+        buffered_bytes = 0
+        stream_bookmarked = False
+
         try:
             await ws.accept(subprotocol=selected_subproto)
             frames = 0
@@ -740,15 +950,48 @@ def create_app(
                         break
                     frames += 1
                     total_bytes += len(data)
+                    if len(data) >= 3:
+                        emitted = assembler.push(data, now_ms=int(time.time() * 1000))
+                        for frame in emitted:
+                            if buffered_bytes + len(frame.payload) <= MAX_UPLOAD_BYTES:
+                                buffered_frames.append(frame)
+                                buffered_bytes += len(frame.payload)
                     if frames % 25 == 0:
-                        await ws.send_json({"ack_frames": frames, "bytes": total_bytes})
+                        await ws.send_json(
+                            {
+                                "ack_frames": frames,
+                                "assembled_frames": len(buffered_frames),
+                                "bytes": total_bytes,
+                            }
+                        )
                 elif msg.get("text") is not None:
                     text = msg["text"]
                     if len(text) > 4096:
                         await ws.close(code=1009, reason="Control message too large")
                         break
-                    if text.strip() == "ping":
+                    stripped = text.strip()
+                    if stripped == "ping":
                         await ws.send_json({"pong": True, "ts": int(time.time())})
+                        continue
+                    ctrl = _parse_ws_control(stripped) if stripped.startswith("{") else None
+                    if stripped == "flush" or (
+                        ctrl is not None and str(ctrl.get("action", "")).strip().lower() == "flush"
+                    ):
+                        buffered_frames.extend(assembler.flush())
+                        res = await audio_pipeline.process_opus_frames(
+                            buffered_frames,
+                            source="omi_ble",
+                            is_bookmarked=stream_bookmarked,
+                        )
+                        buffered_frames.clear()
+                        buffered_bytes = 0
+                        stream_bookmarked = False
+                        await ws.send_json({"flushed": True, **res.to_dict()})
+                    elif ctrl is not None and ctrl.get("type") == "button_event":
+                        stream_bookmarked = True
+                        await ws.send_json({"ack_button_event": ctrl.get("event_code", 0)})
+                    elif ctrl is not None and ctrl.get("type") == "telemetry":
+                        await ws.send_json({"ack_telemetry": True, "ts": int(time.time())})
         except WebSocketDisconnect:
             pass
         finally:
@@ -811,7 +1054,7 @@ def create_app(
                 "tiers": [
                     {"tier": 1, "name": "Live BLE Opus Stream", "detail": "Real-time audio frames while pendant is within Bluetooth range."},
                     {"tier": 2, "name": "Gen-3 SD Ring Custody", "detail": "Offline recordings buffer safely on the Omi CV1 SD card until acknowledged."},
-                    {"tier": 3, "name": "Phone-Mic Fallback", "detail": "Stream directly from your Android mic anytime without hardware."},
+                    {"tier": 3, "name": "Dual LAN & Tailscale Failover", "detail": "Prefers local LAN at home and switches automatically to Tailscale HTTPS away."},
                 ],
                 "explanation": "Zero-loss capture ensures disconnected walks never drop spoken context.",
             }

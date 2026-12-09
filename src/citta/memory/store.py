@@ -143,6 +143,19 @@ class CittaStore:
                     sample_seconds REAL NOT NULL,
                     updated_at_utc TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS ring_batches (
+                    ring_id INTEGER NOT NULL,
+                    start_seq INTEGER NOT NULL,
+                    end_seq INTEGER NOT NULL,
+                    device_id TEXT NOT NULL DEFAULT '',
+                    episode_id TEXT,
+                    frame_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'processing',
+                    created_at_utc TEXT NOT NULL,
+                    PRIMARY KEY (ring_id, start_seq, end_seq),
+                    FOREIGN KEY(episode_id) REFERENCES episodes(id) ON DELETE SET NULL
+                );
                 """
             )
             if self.sqlite_vec_enabled:
@@ -562,6 +575,105 @@ class CittaStore:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def load_voiceprints(self) -> dict[str, np.ndarray]:
+        """Load all enrolled voiceprint embeddings as 1D float32 NumPy vectors."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT speaker_name, embedding FROM voiceprints").fetchall()
+        out: dict[str, np.ndarray] = {}
+        for row in rows:
+            blob = row["embedding"]
+            if blob:
+                out[str(row["speaker_name"])] = np.frombuffer(blob, dtype=np.float32).copy()
+        return out
+
+    # ------------------------------------------------------------------
+    # Gen-3 SD Ring Custody Batch Deduplication
+    # ------------------------------------------------------------------
+    def get_ring_batch(self, ring_id: int, start_seq: int, end_seq: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT ring_id, start_seq, end_seq, device_id, episode_id, frame_count, status, created_at_utc
+                FROM ring_batches
+                WHERE ring_id = ? AND start_seq = ? AND end_seq = ?
+                """,
+                (int(ring_id), int(start_seq), int(end_seq)),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def claim_ring_batch(
+        self,
+        *,
+        ring_id: int,
+        start_seq: int,
+        end_seq: int,
+        device_id: str = "",
+        frame_count: int = 0,
+    ) -> tuple[bool, dict[str, Any] | None]:
+        """Atomically claim `(ring_id, start_seq, end_seq)` for processing.
+
+        Returns `(True, None)` if newly claimed, or `(False, existing_row)` if duplicate.
+        """
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO ring_batches (
+                    ring_id, start_seq, end_seq, device_id, episode_id, frame_count, status, created_at_utc
+                )
+                VALUES (?, ?, ?, ?, NULL, ?, 'processing', ?)
+                """,
+                (int(ring_id), int(start_seq), int(end_seq), device_id.strip(), int(frame_count), _utc_now_iso()),
+            )
+            if cur.rowcount > 0:
+                return True, None
+            row = conn.execute(
+                """
+                SELECT ring_id, start_seq, end_seq, device_id, episode_id, frame_count, status, created_at_utc
+                FROM ring_batches
+                WHERE ring_id = ? AND start_seq = ? AND end_seq = ?
+                """,
+                (int(ring_id), int(start_seq), int(end_seq)),
+            ).fetchone()
+            return False, (dict(row) if row is not None else None)
+
+    def finalize_ring_batch(
+        self,
+        *,
+        ring_id: int,
+        start_seq: int,
+        end_seq: int,
+        episode_id: str | None,
+        status: str,
+        frame_count: int | None = None,
+    ) -> None:
+        with self._lock, self._connect() as conn:
+            if frame_count is not None:
+                conn.execute(
+                    """
+                    UPDATE ring_batches
+                    SET episode_id = ?, status = ?, frame_count = ?
+                    WHERE ring_id = ? AND start_seq = ? AND end_seq = ?
+                    """,
+                    (episode_id, status, int(frame_count), int(ring_id), int(start_seq), int(end_seq)),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE ring_batches
+                    SET episode_id = ?, status = ?
+                    WHERE ring_id = ? AND start_seq = ? AND end_seq = ?
+                    """,
+                    (episode_id, status, int(ring_id), int(start_seq), int(end_seq)),
+                )
+
+    def release_ring_batch(self, ring_id: int, start_seq: int, end_seq: int) -> None:
+        """Delete a claimed ring batch record if validation or processing aborted before completion."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM ring_batches WHERE ring_id = ? AND start_seq = ? AND end_seq = ?",
+                (int(ring_id), int(start_seq), int(end_seq)),
+            )
+
     def stats(self) -> dict[str, Any]:
         with self._connect() as conn:
             ep = conn.execute("SELECT COUNT(*) FROM episodes").fetchone()[0]
@@ -641,6 +753,7 @@ class CittaStore:
                 DELETE FROM episodes;
                 DELETE FROM episodes_fts;
                 DELETE FROM voiceprints;
+                DELETE FROM ring_batches;
                 """
             )
             if self.sqlite_vec_enabled:
