@@ -25,10 +25,13 @@ build/
 *.opus
 *.pcm
 
-# Secrets & Local Environment
+# Secrets, Personal Overrides & Local Environment
 .env
 .env.*
 !.env.example
+*.local.env
+docker-compose.override.yml
+docker-compose.local.yml
 *.pem
 *.key
 *.jks
