@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a reproducible defect in Citta Gateway, Omi CV1 BLE/SD custody, model downloads, or the Android companion
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do **not** include personal transcripts, private audio recordings, pairing QR codes, Bearer tokens, API keys, or LAN/Tailscale hostnames in bug reports.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened vs. what you expected to happen?
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - Citta Gateway (FastAPI / Docker / Audio Pipeline)
+        - Model Catalog / SHA-256 Downloader / LLM Supervisor
+        - Memory Backends (SQLite / sqlite-vec / Hindsight / Qdrant / Webhook / MCP)
+        - Android Companion (BLE Relay / Gen-3 SD Custody / UI)
+        - Networking / Tailscale Serve / QR Pairing
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction Steps
+      description: Exact steps to reproduce the issue.
+      placeholder: |
+        1. Start Citta Node with ...
+        2. Pair companion / connect Omi CV1 ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Diagnostic Logs
+      description: Redacted `docker compose logs citta-gateway` or `adb logcat` excerpts (remove any tokens or personal text).
+      render: shell

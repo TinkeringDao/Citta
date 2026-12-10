@@ -15,8 +15,8 @@
 
 <p align="center">
   <a href="https://github.com/TinkeringDao/Citta/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/TinkeringDao/Citta/actions/workflows/ci.yml/badge.svg" /></a>
+  <a href="https://github.com/TinkeringDao/Citta/actions/workflows/security.yml"><img alt="Security" src="https://github.com/TinkeringDao/Citta/actions/workflows/security.yml/badge.svg" /></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache_2.0-C92A2A.svg" /></a>
-  <a href="SECURITY.md"><img alt="Security: Zero-Account QR Pairing" src="https://img.shields.io/badge/Security-Hardened_%26_Audited-2A6F6D.svg" /></a>
   <a href="https://github.com/BasedHardware/omi"><img alt="Hardware: Based Hardware Omi CV1" src="https://img.shields.io/badge/Hardware-Omi_CV1_BLE_%2B_SD-14181C.svg" /></a>
   <img alt="Stack: Python 3.12 + Kotlin Compose" src="https://img.shields.io/badge/Stack-FastAPI_%7C_Kotlin_Compose_%7C_Docker-34363E.svg" />
 </p>
