@@ -16,7 +16,8 @@
 <p align="center">
   <a href="https://github.com/TinkeringDao/Citta/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/TinkeringDao/Citta/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/TinkeringDao/Citta/actions/workflows/security.yml"><img alt="Security" src="https://github.com/TinkeringDao/Citta/actions/workflows/security.yml/badge.svg" /></a>
-  <a href="https://doi.org/10.5281/zenodo.25066926"><img alt="Zenodo Software DOI" src="https://zenodo.org/badge/DOI/10.5281/zenodo.25066926.svg" /></a>
+  <a href="https://doi.org/10.5281/zenodo.25066925"><img alt="Zenodo Concept DOI" src="https://zenodo.org/badge/DOI/10.5281/zenodo.25066925.svg" /></a>
+  <a href="https://archive.softwareheritage.org/browse/origin/?origin_url=https://github.com/TinkeringDao/Citta"><img alt="Software Heritage SWHID" src="https://archive.softwareheritage.org/badge/origin/https://github.com/TinkeringDao/Citta/" /></a>
   <a href="https://orcid.org/0009-0000-9750-8713"><img alt="ORCID" src="https://img.shields.io/badge/ORCID-0009--0000--9750--8713-A6CE39.svg" /></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache_2.0-C92A2A.svg" /></a>
   <a href="https://github.com/BasedHardware/omi"><img alt="Hardware: Based Hardware Omi CV1" src="https://img.shields.io/badge/Hardware-Omi_CV1_BLE_%2B_SD-14181C.svg" /></a>
@@ -240,9 +241,9 @@ To ensure this self-hosted wearable custody, local verification, and privacy-fir
 
 1. **Royalty-Free Patent License & Defensive Termination ([`Apache-2.0` Section 3](LICENSE))** — Every contributor grants a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable patent license to make, use, sell, import, and distribute Citta. Any entity initiating patent litigation alleging that Citta constitutes direct or contributory patent infringement automatically terminates all patent licenses granted to it under `Apache-2.0`.
 2. **Permanent Prior-Art Public Disclosure (`Art. 54(2) EPC`, `§ 3 Abs. 1 PatG`, `35 U.S.C. § 102(a)(1)`)** — Citta's four core mechanisms — (i) clean-room pure-Kotlin BLE GATT and Gen-3 SD NAND ring-buffer custody (`OmiProtocolCore.kt` + `CustodySpoolStore.kt`) with server-confirmed read-pointer advancement, (ii) local `Silero VAD` + `CAM++` speaker-quarantined multilingual ASR/offline `IndicTrans2` translation and quote-grounded action-item verification, (iii) zero-external-database `SQLite FTS5` (German umlaut folding) + `sqlite-vec` 4-way RRF hybrid memory with temporal invalidation and scope-restricted `/mcp`, and (iv) DNS-pinned per-hop TLS-SNI SSRF egress (`safe_egress_request`) + fail-closed SHA-256 commit-pinned model supply-chain verification + zero-`docker.sock` LLM supervision — are anchored in the permanent scholarly and software-preservation record via:
-   - **CERN Zenodo Software Archive (`v1.0.0`, `Apache-2.0`)** — [`https://doi.org/10.5281/zenodo.25066926`](https://doi.org/10.5281/zenodo.25066926)
-   - **DigiCert `RFC 3161` SHA-512 Cryptographic Timestamp Token (`.tsr`)** — Archived alongside `Citta-v1.0.0.tar.gz` on Zenodo
-   - **Software Heritage (`SWHID`) & SSH-Signed Git History** — Content-addressed source archival + [`CITATION.cff`](CITATION.cff) & [`.zenodo.json`](.zenodo.json)
+   - **CERN Zenodo Software Archive (`v1.0.0`, `Apache-2.0`)** — Version DOI [`10.5281/zenodo.25066926`](https://doi.org/10.5281/zenodo.25066926) · Concept DOI (all versions) [`10.5281/zenodo.25066925`](https://doi.org/10.5281/zenodo.25066925)
+   - **DigiCert `RFC 3161` SHA-512 Cryptographic Timestamp Token (`.tsr`)** — Archived alongside `Citta-v1.0.0.tar.gz` (`SHA-256: 45285bcbab2eb7b8267e7a9c153de4fe14b82312ecd604c5c0c1cd9d0e0d8c0d`) on Zenodo (`Serial: 0x0D45B8ABF706D15236596931122AC25C`, `Dec 10 18:53:22 2026 GMT`, `Policy OID: 2.16.840.1.114412.7.1`)
+   - **Software Heritage (`SWHID`) & SSH-Signed Git History** — Revision [`swh:1:rev:868f609fa078367621f9cc74e799b4963a3fb5c2`](https://archive.softwareheritage.org/swh:1:rev:868f609fa078367621f9cc74e799b4963a3fb5c2) · Snapshot [`swh:1:snp:d494e4ac461bad25fcd7780ab94880a1389ea6c7`](https://archive.softwareheritage.org/swh:1:snp:d494e4ac461bad25fcd7780ab94880a1389ea6c7) + [`CITATION.cff`](CITATION.cff) & [`.zenodo.json`](.zenodo.json)
    - **Author ORCID** — [`0009-0000-9750-8713`](https://orcid.org/0009-0000-9750-8713) (`Arackal Sanu, Vaisakhan`, TinkeringDao Labs)
 
 ```bibtex
