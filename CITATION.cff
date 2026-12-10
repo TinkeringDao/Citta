@@ -36,8 +36,17 @@ contact:
     website: "https://tinkeringdao.dev"
 identifiers:
   - type: doi
+    value: "10.5281/zenodo.25066925"
+    description: "CERN Zenodo Concept DOI (all versions)"
+  - type: doi
     value: "10.5281/zenodo.25066926"
     description: "CERN Zenodo Software Archive DOI (v1.0.0)"
+  - type: swh
+    value: "swh:1:rev:868f609fa078367621f9cc74e799b4963a3fb5c2"
+    description: "Software Heritage revision SWHID (v1.0.0)"
+  - type: swh
+    value: "swh:1:snp:d494e4ac461bad25fcd7780ab94880a1389ea6c7"
+    description: "Software Heritage archive snapshot SWHID"
   - type: url
     value: "https://github.com/TinkeringDao/Citta/releases/tag/v1.0.0"
     description: "Signed GitHub Release v1.0.0"
