@@ -53,6 +53,7 @@ class RuntimePaths(BaseModel):
     models_dir: Path
     allow_private_egress: bool = False
     allow_custom_model_urls: bool = False
+    allow_unpinned_models: bool = False
     lan_url: str = ""
     tailscale_url: str = ""
     llm_supervisor_url: str = ""
@@ -69,6 +70,7 @@ class RuntimePaths(BaseModel):
             models_dir=models,
             allow_private_egress=_env_bool("CITTA_ALLOW_PRIVATE_EGRESS", False),
             allow_custom_model_urls=_env_bool("CITTA_ALLOW_CUSTOM_MODEL_URLS", False),
+            allow_unpinned_models=_env_bool("CITTA_ALLOW_UNPINNED_MODELS", False),
             lan_url=os.getenv("CITTA_LAN_URL", "").strip(),
             tailscale_url=os.getenv("CITTA_TAILSCALE_URL", "").strip(),
             llm_supervisor_url=os.getenv("CITTA_LLM_SUPERVISOR_URL", "").strip(),

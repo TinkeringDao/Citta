@@ -168,6 +168,7 @@ def create_app(
     model_manager = ModelManager(
         runtime_paths.models_dir,
         allow_custom_urls=runtime_paths.allow_custom_model_urls,
+        allow_unpinned_models=runtime_paths.allow_unpinned_models,
         allow_private_egress=runtime_paths.allow_private_egress,
         llm_supervisor_url=runtime_paths.llm_supervisor_url,
         llm_supervisor_secret=runtime_paths.llm_supervisor_secret,

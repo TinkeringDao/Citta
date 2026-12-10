@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
 from citta.config import NodeSettings
-from citta.security import validate_egress_url
+from citta.security import safe_egress_request
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,9 @@ async def extract_with_llm(
     allow_private_egress: bool = False,
     speaker: str = "Owner",
     english_reading: str = "",
+    client: httpx.AsyncClient | None = None,
+    resolve_dns: bool = True,
+    resolver: Callable[[str, int], list] | None = None,
 ) -> ExtractionResult:
     """Run grounded LLM extraction via local `citta-llm` or external OpenAI-compatible BYOK API.
 
@@ -175,13 +179,15 @@ async def extract_with_llm(
     endpoint = ""
     api_key = ""
     model_name = settings.llm_model_id
+    endpoint_allow_private = allow_private_egress
     if settings.llm_mode == "byok" and settings.llm_base_url:
-        endpoint = validate_egress_url(settings.llm_base_url, allow_private=allow_private_egress).rstrip("/")
+        endpoint = settings.llm_base_url.strip().rstrip("/")
         api_key = settings.llm_api_key
         model_name = settings.llm_byok_model or "gpt-4o-mini"
     elif settings.llm_mode == "local" and local_llm_url:
-        endpoint = local_llm_url.rstrip("/")
+        endpoint = local_llm_url.strip().rstrip("/")
         model_name = settings.llm_model_id
+        endpoint_allow_private = True
 
     if not endpoint:
         return det
@@ -208,11 +214,21 @@ async def extract_with_llm(
         headers["Authorization"] = f"Bearer {api_key}"
 
     try:
-        async with httpx.AsyncClient(timeout=25.0, follow_redirects=False) as client:
-            resp = await client.post(f"{endpoint}/v1/chat/completions", headers=headers, json=payload)
-            resp.raise_for_status()
-            raw_text = resp.json()["choices"][0]["message"]["content"]
-            parsed = json.loads(raw_text)
+        resp = await safe_egress_request(
+            "POST",
+            f"{endpoint}/v1/chat/completions",
+            allow_private=endpoint_allow_private,
+            max_redirects=0,
+            headers=headers,
+            json=payload,
+            timeout=25.0,
+            client=client,
+            resolve_dns=resolve_dns,
+            resolver=resolver,
+        )
+        resp.raise_for_status()
+        raw_text = resp.json()["choices"][0]["message"]["content"]
+        parsed = json.loads(raw_text)
     except Exception as exc:
         logger.debug("LLM extraction unavailable (%s); using deterministic result", exc)
         return det

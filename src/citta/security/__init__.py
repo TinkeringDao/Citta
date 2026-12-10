@@ -12,6 +12,10 @@ from citta.security.guard import (
     EgressBlockedError,
     SecurityHeadersMiddleware,
     SlidingWindowRateLimiter,
+    ValidatedEgressTarget,
+    resolve_and_validate_egress_url,
+    safe_egress_request,
+    safe_egress_stream,
     validate_egress_url,
 )
 
@@ -25,5 +29,9 @@ __all__ = [
     "SlidingWindowRateLimiter",
     "TOKEN_PREFIX",
     "VALID_SCOPES",
+    "ValidatedEgressTarget",
+    "resolve_and_validate_egress_url",
+    "safe_egress_request",
+    "safe_egress_stream",
     "validate_egress_url",
 ]

@@ -1,14 +1,16 @@
-"""Verified Model Manager: safe path confinement, SHA-256 verification, and zero-docker.sock LLM reload."""
+"""Verified Model Manager: safe path confinement, fail-closed SHA-256 verification, and zero-docker.sock LLM reload."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import logging
+import re
 import shutil
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -17,17 +19,25 @@ import httpx
 
 from citta.models.catalog import (
     CATALOG_BY_ID,
+    CATALOG_DOWNLOAD_HOSTS,
     CATALOG_MODELS,
     HARDWARE_PRESETS,
     INDIC_LANGUAGES,
     CatalogModel,
     ModelArtifact,
-    indic_adapter_artifact,
     probe_hardware,
 )
-from citta.security import validate_egress_url
+from citta.security import safe_egress_stream, validate_egress_url
 
 logger = logging.getLogger(__name__)
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+MAX_MODEL_REDIRECTS = 5
+
+
+def is_valid_sha256(digest: str) -> bool:
+    """Return True iff `digest` is a valid 64-character hexadecimal SHA-256 checksum."""
+    return bool(_SHA256_HEX_RE.match((digest or "").strip().lower()))
 
 
 class ModelSecurityError(ValueError):
@@ -64,6 +74,7 @@ class ModelManager:
         models_dir: Path | str,
         *,
         allow_custom_urls: bool = False,
+        allow_unpinned_models: bool = False,
         allow_private_egress: bool = False,
         llm_supervisor_url: str = "",
         llm_supervisor_secret: str = "",
@@ -71,6 +82,7 @@ class ModelManager:
         self.models_dir = Path(models_dir).resolve()
         self.models_dir.mkdir(parents=True, exist_ok=True)
         self.allow_custom_urls = allow_custom_urls
+        self.allow_unpinned_models = allow_unpinned_models
         self.allow_private_egress = allow_private_egress
         self.llm_supervisor_url = llm_supervisor_url.rstrip("/")
         self.llm_supervisor_secret = llm_supervisor_secret
@@ -96,12 +108,16 @@ class ModelManager:
         target = self.model_dir(model)
         if not target.exists():
             return False
-        artifacts = list(model.artifacts)
-        if model.id == "indicconformer-600m-rnnt" and indic_lang:
-            artifacts.append(indic_adapter_artifact(indic_lang))
-        if not artifacts:
+        if model.id == "indicconformer-600m-rnnt":
+            assets = target / "assets" if (target / "assets").is_dir() else target
+            has_decoder = (assets / "rnnt_decoder.onnx").is_file() or (assets / "rnn_decoder.onnx").is_file()
+            required = [assets / "encoder.onnx", assets / "vocab.json"]
+            if indic_lang:
+                required.append(assets / f"joint_post_net_{indic_lang.strip().lower()}.onnx")
+            return has_decoder and all(p.is_file() and p.stat().st_size > 0 for p in required)
+        if not model.artifacts:
             return any(target.iterdir())
-        return all((target / a.filename).is_file() and (target / a.filename).stat().st_size > 0 for a in artifacts)
+        return all((target / a.filename).is_file() and (target / a.filename).stat().st_size > 0 for a in model.artifacts)
 
     def installed_size_mb(self, model: CatalogModel) -> float:
         target = self.model_dir(model)
@@ -142,13 +158,24 @@ class ModelManager:
         job: DownloadJob | None = None,
         client: httpx.AsyncClient | None = None,
         resolve_dns: bool = True,
+        resolver: Callable[[str, int], list] | None = None,
+        require_sha256: bool | None = None,
+        enforce_catalog_hosts: bool = False,
     ) -> Path:
-        """Download a single artifact to a temp file, verify SHA-256 if pinned, and atomically rename."""
-        validate_egress_url(
-            artifact.url,
-            allow_private=self.allow_private_egress,
-            resolve_dns=resolve_dns,
-        )
+        """Download a single artifact with fail-closed SHA-256 verification and per-hop SSRF egress checks."""
+        enforce_pin = (not self.allow_unpinned_models) if require_sha256 is None else require_sha256
+        expected = (artifact.sha256 or "").strip().lower()
+        if enforce_pin:
+            if not is_valid_sha256(expected):
+                raise ModelSecurityError(
+                    f"Refusing to download unpinned model artifact '{artifact.filename}': "
+                    "a pinned 64-character SHA-256 checksum is required."
+                )
+        elif expected and not is_valid_sha256(expected):
+            raise ModelSecurityError(
+                f"Invalid SHA-256 checksum format for model artifact '{artifact.filename}'."
+            )
+
         dest_path = self.resolve_safe_path(
             str(dest_dir.relative_to(self.models_dir)),
             artifact.filename,
@@ -157,10 +184,20 @@ class ModelManager:
         tmp_path = dest_path.with_suffix(dest_path.suffix + f".part.{uuid.uuid4().hex[:6]}")
         hasher = hashlib.sha256()
 
-        close_client = client is None
-        http = client or httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True)
+        allowed_hosts = CATALOG_DOWNLOAD_HOSTS if enforce_catalog_hosts else None
         try:
-            async with http.stream("GET", artifact.url) as resp:
+            async with safe_egress_stream(
+                "GET",
+                artifact.url,
+                allow_private=self.allow_private_egress,
+                require_https=enforce_catalog_hosts,
+                allowed_hosts=allowed_hosts,
+                max_redirects=MAX_MODEL_REDIRECTS,
+                timeout=httpx.Timeout(30.0, read=120.0),
+                client=client,
+                resolve_dns=resolve_dns,
+                resolver=resolver,
+            ) as resp:
                 resp.raise_for_status()
                 content_len = int(resp.headers.get("content-length") or 0)
                 if job is not None:
@@ -174,11 +211,10 @@ class ModelManager:
                         if job is not None:
                             job.bytes_downloaded += len(chunk)
 
-            if artifact.sha256:
+            if expected:
                 if job is not None:
                     job.status = "verifying"
                 actual = hasher.hexdigest().lower()
-                expected = artifact.sha256.strip().lower()
                 if actual != expected:
                     tmp_path.unlink(missing_ok=True)
                     raise ModelSecurityError(
@@ -190,9 +226,6 @@ class ModelManager:
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
-        finally:
-            if close_client:
-                await http.aclose()
 
     def start_catalog_download(
         self,
@@ -200,14 +233,20 @@ class ModelManager:
         *,
         indic_lang: str = "",
     ) -> DownloadJob:
+        del indic_lang
         if model_id not in CATALOG_BY_ID:
             raise ModelSecurityError(f"Unknown model id '{model_id}'. Only curated catalog models are permitted.")
         model = CATALOG_BY_ID[model_id]
         artifacts = list(model.artifacts)
-        if model_id == "indicconformer-600m-rnnt" and indic_lang:
-            artifacts.append(indic_adapter_artifact(indic_lang))
         if not artifacts:
-            raise ModelSecurityError(f"Model '{model_id}' has no direct downloadable artifacts configured.")
+            raise ModelSecurityError(
+                model.setup_hint or f"Model '{model_id}' has no direct downloadable artifacts configured."
+            )
+        for art in artifacts:
+            if not self.allow_unpinned_models and not is_valid_sha256(art.sha256):
+                raise ModelSecurityError(
+                    f"Model '{model_id}' artifact '{art.filename}' is missing a pinned SHA-256 checksum."
+                )
 
         job = DownloadJob(
             job_id=f"dl_{uuid.uuid4().hex[:10]}",
@@ -224,7 +263,13 @@ class ModelManager:
             dest.mkdir(parents=True, exist_ok=True)
             try:
                 for art in artifacts:
-                    await self.download_artifact(art, dest, job=job)
+                    await self.download_artifact(
+                        art,
+                        dest,
+                        job=job,
+                        require_sha256=not self.allow_unpinned_models,
+                        enforce_catalog_hosts=True,
+                    )
                 job.status = "completed"
                 job.finished_at = time.time()
             except Exception as exc:
@@ -236,7 +281,13 @@ class ModelManager:
         asyncio.create_task(_runner())
         return job
 
-    def validate_custom_download_request(self, url: str, filename: str) -> ModelArtifact:
+    def validate_custom_download_request(
+        self,
+        url: str,
+        filename: str,
+        *,
+        sha256: str = "",
+    ) -> ModelArtifact:
         """Gate arbitrary custom model downloads strictly behind CITTA_ALLOW_CUSTOM_MODEL_URLS."""
         if not self.allow_custom_urls:
             raise ModelSecurityError(
@@ -246,8 +297,14 @@ class ModelManager:
         clean_name = Path(filename).name
         if clean_name != filename or not clean_name.endswith((".gguf", ".onnx")):
             raise ModelSecurityError("Custom model filename must be a plain .gguf or .onnx filename.")
-        safe_url = validate_egress_url(url, allow_private=self.allow_private_egress)
-        return ModelArtifact(filename=clean_name, url=safe_url)
+        expected = (sha256 or "").strip().lower()
+        if not self.allow_unpinned_models and not is_valid_sha256(expected):
+            raise ModelSecurityError(
+                "Custom model downloads require a pinned 64-character SHA-256 checksum "
+                "(or explicitly set CITTA_ALLOW_UNPINNED_MODELS=true)."
+            )
+        safe_url = validate_egress_url(url, allow_private=self.allow_private_egress, require_https=True)
+        return ModelArtifact(filename=clean_name, url=safe_url, sha256=expected)
 
     def delete_model(self, model_id: str) -> bool:
         if model_id not in CATALOG_BY_ID:
@@ -270,7 +327,7 @@ class ModelManager:
         headers = {"Content-Type": "application/json"}
         if self.llm_supervisor_secret:
             headers["X-Citta-Supervisor-Secret"] = self.llm_supervisor_secret
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=False, trust_env=False) as client:
             resp = await client.post(
                 f"{self.llm_supervisor_url}/internal/reload",
                 headers=headers,

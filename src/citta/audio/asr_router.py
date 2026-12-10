@@ -862,7 +862,7 @@ def translate_text_offline(
             ],
         }
         with contextlib.suppress(Exception):
-            with httpx.Client(timeout=8.0, follow_redirects=False) as client:
+            with httpx.Client(timeout=8.0, follow_redirects=False, trust_env=False) as client:
                 resp = client.post(f"{base_url}/v1/chat/completions", json=payload)
                 resp.raise_for_status()
                 raw_out = str(resp.json()["choices"][0]["message"]["content"]).strip().strip("\"'")
