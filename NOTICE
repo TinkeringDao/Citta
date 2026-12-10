@@ -10,7 +10,9 @@ THIRD-PARTY ATTRIBUTION & INTEROPERABILITY NOTICE
 1. Based Hardware / Omi Open-Source Wearable Ecosystem
    Citta provides clean-room BLE GATT and SD-card audio interoperability for
    Omi CV1 wearable hardware created by Based Hardware (https://omi.me,
-   https://github.com/BasedHardware/omi, MIT License). Citta is an independent
+   https://github.com/BasedHardware/omi, MIT License). The 21 mm Omi CV1
+   mainboard PCB graphic inset in assets/readme/citta-omi-anatomy.jpg is
+   derived from BasedHardware/omi (MIT License). Citta is an independent
    open-source project and is not affiliated with or endorsed by Based Hardware.
 
 2. Speech Recognition, Translation, Embeddings & Inference Runtimes
