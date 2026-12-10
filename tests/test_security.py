@@ -572,3 +572,139 @@ async def test_f2_dns_rebinding_pinning_multi_record_and_backend_redirect_blocki
         )
         assert ext.used_llm is False
         assert len(ext.todos) == 1
+
+
+def test_f1_uvicorn_proxy_headers_disabled_blocks_xff_rate_limit_bypass(tmp_path, monkeypatch):
+    """F-1 regression (CWE-348 / CWE-307): Uvicorn must disable proxy_headers so loopback peers
+    cannot rotate X-Forwarded-For to bypass /v1/pair/claim rate-limiting or lockout."""
+    import socket
+    import threading
+    import time
+
+    import httpx
+    import uvicorn
+
+    from citta import llm_supervisor
+    from citta.api import server as api_server
+
+    # 1. Verify both shipped entrypoints pass proxy_headers=False and server_header=False
+    captured_runs: list[dict] = []
+
+    def fake_uvicorn_run(app, **kwargs):
+        captured_runs.append(kwargs)
+
+    monkeypatch.setattr(api_server.uvicorn, "run", fake_uvicorn_run)
+    monkeypatch.setattr(llm_supervisor.uvicorn, "run", fake_uvicorn_run)
+    monkeypatch.setenv("CITTA_DATA_DIR", str(tmp_path / "entry_gw"))
+    monkeypatch.setenv("CITTA_ENABLE_MDNS", "false")
+    api_server.main()
+    monkeypatch.setenv("CITTA_MODELS_DIR", str(tmp_path / "entry_models"))
+    monkeypatch.setenv("CITTA_LLM_SUPERVISOR_SECRET", "test-supervisor-secret-value")
+    llm_supervisor.main()
+
+    assert len(captured_runs) == 2
+
+    # 2. Live loopback Uvicorn repro: 8 bad pairing claims with rotated XFF must still hit 429
+    app = _make_app(tmp_path / "live_f1")
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    gw_kwargs = {k: v for k, v in captured_runs[0].items() if k not in {"host", "port"}}
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", **gw_kwargs)
+    srv = uvicorn.Server(config)
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while not srv.started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert srv.started
+
+        statuses: list[int] = []
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=3.0, trust_env=False) as client:
+            for i in range(8):
+                resp = client.post(
+                    "/v1/pair/claim",
+                    json={"code": f"invalid-code-{i}", "device_name": f"probe-{i}"},
+                    headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
+                )
+                statuses.append(resp.status_code)
+        assert 429 in statuses, f"Rotating X-Forwarded-For bypassed pairing rate limit: {statuses}"
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=3.0)
+
+    for run_kwargs in captured_runs:
+        assert run_kwargs.get("proxy_headers") is False, f"proxy_headers must be False: {run_kwargs}"
+        assert run_kwargs.get("server_header") is False, f"server_header must be False: {run_kwargs}"
+
+
+def test_rate_limiter_bounds_hits_and_lockouts_under_active_key_spray():
+    from citta.security.guard import SlidingWindowRateLimiter
+
+    limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=60.0, max_keys=64)
+    for i in range(200):
+        k = f"198.51.100.{i}"
+        assert limiter.allow(k, now=1000.0 + i * 0.01) is True
+        limiter.lockout(k, duration_seconds=10.0, now=1000.0 + i * 0.01)
+    assert len(limiter._hits) <= 64
+    assert len(limiter._lockouts) <= 64
+
+    # Expired lockouts are pruned cleanly on later activity
+    assert limiter.allow("fresh-client", now=2000.0) is True
+    assert len(limiter._lockouts) == 0
+
+
+def test_ring_batch_rejects_excessive_sequence_span(tmp_path):
+    app = _make_app(tmp_path)
+    with TestClient(app) as client:
+        token = _pair_admin(client, app)
+        resp = client.post(
+            "/v1/audio/ring-batch",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "ring_id": 0,
+                "start_seq": 0,
+                "end_seq": 500_000,
+                "records_hex": [],
+            },
+        )
+        assert resp.status_code == 400
+        assert "span" in resp.json()["detail"].lower()
+
+
+def test_settings_partial_update_writes_only_modified_keys(tmp_path):
+    import sqlite3
+    import time
+
+    from citta.config import SettingsStore
+
+    db_path = tmp_path / "settings.db"
+    ss = SettingsStore(db_path, allow_private_egress=True)
+    ss.update({"owner_name": "Alice", "node_name": "Node A"}, resolve_dns=False)
+
+    with sqlite3.connect(str(db_path)) as conn:
+        owner_ts_before = conn.execute(
+            "SELECT updated_at FROM node_settings WHERE key = 'owner_name'"
+        ).fetchone()[0]
+        row_count_before = conn.execute("SELECT COUNT(*) FROM node_settings").fetchone()[0]
+
+    assert row_count_before == 2, f"Expected only explicitly set keys written, got {row_count_before}"
+    time.sleep(0.02)
+    ss.update({"node_name": "Node B"}, resolve_dns=False)
+
+    with sqlite3.connect(str(db_path)) as conn:
+        owner_ts_after = conn.execute(
+            "SELECT updated_at FROM node_settings WHERE key = 'owner_name'"
+        ).fetchone()[0]
+        node_ts_after = conn.execute(
+            "SELECT updated_at FROM node_settings WHERE key = 'node_name'"
+        ).fetchone()[0]
+
+    assert owner_ts_after == owner_ts_before
+    assert node_ts_after > owner_ts_before
+    assert ss.get().node_name == "Node B"
+    assert ss.get().owner_name == "Alice"
+

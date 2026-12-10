@@ -199,21 +199,24 @@ class SettingsStore:
 
         with self._lock:
             current = self.get().model_dump()
+            written_keys: list[str] = []
             for k, v in patch.items():
                 # Preserve existing secret if client submits None or redaction dict
                 if k in SECRET_KEYS and (v is None or isinstance(v, dict)):
                     continue
                 current[k] = v
+                written_keys.append(k)
             validated = NodeSettings(**current)
+            validated_dump = validated.model_dump()
             now = time.time()
             with self._connect() as conn:
-                for k, v in validated.model_dump().items():
+                for k in written_keys:
                     conn.execute(
                         """
                         INSERT INTO node_settings (key, value_json, updated_at)
                         VALUES (?, ?, ?)
                         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
                         """,
-                        (k, json.dumps(v), now),
+                        (k, json.dumps(validated_dump[k]), now),
                     )
             return validated

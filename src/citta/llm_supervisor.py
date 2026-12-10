@@ -149,7 +149,7 @@ def main() -> None:
     secret = os.getenv("CITTA_LLM_SUPERVISOR_SECRET", "")
     port = int(os.getenv("CITTA_LLM_SUPERVISOR_PORT", "8096"))
     app = create_supervisor_app(models_dir=models_dir, shared_secret=secret)
-    uvicorn.run(app, host="0.0.0.0", port=port, server_header=False)
+    uvicorn.run(app, host="0.0.0.0", port=port, server_header=False, proxy_headers=False)
 
 
 if __name__ == "__main__":

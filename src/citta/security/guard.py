@@ -447,18 +447,40 @@ async def safe_egress_request(
 
 
 class SlidingWindowRateLimiter:
-    """Thread-safe in-memory sliding-window rate limiter with optional failure lockout."""
+    """Thread-safe in-memory sliding-window rate limiter with bounded key storage and failure lockout."""
 
-    def __init__(self, max_requests: int, window_seconds: float) -> None:
+    def __init__(self, max_requests: int, window_seconds: float, max_keys: int = 4096) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
+        self.max_keys = max(1, int(max_keys))
         self._hits: dict[str, deque[float]] = {}
         self._lockouts: dict[str, float] = {}
         self._lock = threading.Lock()
 
+    def _prune_locked(self, ts: float) -> None:
+        cutoff = ts - self.window_seconds
+        expired_locks = [k for k, until in self._lockouts.items() if until <= ts]
+        for k in expired_locks:
+            self._lockouts.pop(k, None)
+        if len(self._lockouts) > self.max_keys:
+            overflow = len(self._lockouts) - self.max_keys
+            for k in sorted(self._lockouts, key=lambda item: self._lockouts[item])[:overflow]:
+                self._lockouts.pop(k, None)
+
+        if len(self._hits) > self.max_keys:
+            stale = [k for k, dq in self._hits.items() if not dq or dq[-1] <= cutoff]
+            for k in stale:
+                self._hits.pop(k, None)
+        if len(self._hits) > self.max_keys:
+            overflow = len(self._hits) - self.max_keys
+            oldest = sorted(self._hits, key=lambda item: self._hits[item][-1] if self._hits[item] else 0.0)
+            for k in oldest[:overflow]:
+                self._hits.pop(k, None)
+
     def allow(self, key: str, *, now: float | None = None) -> bool:
         ts = time.monotonic() if now is None else now
         with self._lock:
+            self._prune_locked(ts)
             locked_until = self._lockouts.get(key, 0.0)
             if ts < locked_until:
                 return False
@@ -469,22 +491,23 @@ class SlidingWindowRateLimiter:
             if len(bucket) >= self.max_requests:
                 return False
             bucket.append(ts)
-            # Prune stale keys periodically to bound memory under spray attacks
-            if len(self._hits) > 4096:
-                stale = [k for k, dq in self._hits.items() if not dq or dq[-1] <= cutoff]
-                for k in stale[:2048]:
-                    self._hits.pop(k, None)
+            self._prune_locked(ts)
             return True
 
     def lockout(self, key: str, duration_seconds: float, *, now: float | None = None) -> None:
         ts = time.monotonic() if now is None else now
         with self._lock:
             self._lockouts[key] = ts + duration_seconds
+            self._prune_locked(ts)
 
     def is_locked(self, key: str, *, now: float | None = None) -> bool:
         ts = time.monotonic() if now is None else now
         with self._lock:
-            return ts < self._lockouts.get(key, 0.0)
+            until = self._lockouts.get(key, 0.0)
+            if until and until <= ts:
+                self._lockouts.pop(key, None)
+                return False
+            return ts < until
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
