@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "citta"
-version = "1.0.0"
+version = "1.0.1"
 description = "Self-hosted, privacy-first wearable memory system with modular models and pluggable memory backends."
 readme = "README.md"
 license = { file = "LICENSE" }

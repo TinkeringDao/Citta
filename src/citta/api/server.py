@@ -784,6 +784,11 @@ def create_app(
 
         if eff_end_seq < eff_start_seq:
             raise HTTPException(status_code=400, detail="end_seq must be greater than or equal to start_seq.")
+        if (eff_end_seq - eff_start_seq) > 10_000:
+            raise HTTPException(
+                status_code=400,
+                detail="Ring batch sequence span exceeds maximum allowed range (10000).",
+            )
 
         opus_frames: list[bytes] = []
         button_markers: list[int] = []
@@ -1113,7 +1118,7 @@ def main() -> None:
     port = int(os.getenv("CITTA_PORT", "8000"))
     enable_mdns = os.getenv("CITTA_ENABLE_MDNS", "true").strip().lower() in {"1", "true", "yes"}
     app = create_app(enable_mdns=enable_mdns)
-    uvicorn.run(app, host=host, port=port, server_header=False)
+    uvicorn.run(app, host=host, port=port, server_header=False, proxy_headers=False)
 
 
 if __name__ == "__main__":
