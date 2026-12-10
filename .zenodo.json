@@ -1,0 +1,43 @@
+{
+  "title": "Citta: Self-Hosted, Privacy-First Wearable Memory System for Omi CV1 Hardware",
+  "description": "<p>Open-source, self-hosted, privacy-first wearable memory system (<code>Apache-2.0</code>, <code>v1.0.0</code>) engineered for Based Hardware's MIT-licensed <strong>Omi Consumer Version 1 (CV1)</strong> wearable pendant with zero cloud lock-in.</p><p>Unites four deterministic privacy and custody pillars: (1) clean-room pure-Kotlin BLE GATT (<code>19B10001</code> live 16 kHz Opus, <code>30295781</code> firmware-gated Gen-3 SD NAND ring catch-up with idempotent SQLite deduplication and server-confirmed read-pointer advancement, <code>CAB1AB96</code> haptic Find Pendant, <code>0000180F</code> battery) and a 3-tier disk-backed Android relay spool (<code>CustodySpoolStore.kt</code>) with zero precompiled native <code>.so</code> blobs; (2) local multilingual speech and extraction pipeline combining <code>Silero VAD</code> with quiet-pendant peak gain normalization, <code>CAM++</code> speaker-identity gating to quarantine background TV/podcast audio from personal tasks, selectable CPU ASR (<code>Parakeet-TDT-0.6B-v3</code>, <code>faster-whisper</code>, <code>IndicConformer-600M-RNNT</code>), offline <code>IndicTrans2-200M</code> INT8 translation across 22 Indian languages, and quote-grounded action-item verification; (3) embedded zero-external-database hybrid memory (<code>SQLite FTS5</code> with German umlaut folding fused with <code>sqlite-vec</code> via 4-way Reciprocal Rank Fusion and temporal invalidation), pluggable sinks (<code>Hindsight</code>, <code>Qdrant</code>, HMAC-SHA256 signed webhooks, Markdown/JSON export), and a scope-restricted authenticated MCP server (<code>/mcp</code>); and (4) defense-in-depth self-hosting security featuring zero-account 256-bit one-time QR pairing to Argon2id scoped Bearer tokens (<code>admin</code>, <code>device</code>, <code>mcp</code>), DNS-pinned per-hop TLS-SNI SSRF egress protection (<code>safe_egress_request</code> / <code>safe_egress_stream</code>), fail-closed 64-character SHA-256 and immutable commit-URL supply-chain model pinning, zero-<code>docker.sock</code> isolated LLM supervision, non-root (<code>uid 10001</code>) read-only containers, and optional Tailscale Serve auto-HTTPS.</p><p>Archived alongside a DigiCert <code>RFC 3161</code> SHA-512 cryptographic timestamp token (<code>.tsr</code>). Independent open-source project; not affiliated with or endorsed by Based Hardware (see <code>LEGAL.md</code> and <code>NOTICE</code>).</p>",
+  "upload_type": "software",
+  "license": "apache-2.0",
+  "creators": [
+    {
+      "name": "Arackal Sanu, Vaisakhan",
+      "affiliation": "TinkeringDao Labs",
+      "orcid": "0009-0000-9750-8713"
+    }
+  ],
+  "keywords": [
+    "wearable-ai",
+    "self-hosted",
+    "privacy-engineering",
+    "omi-cv1",
+    "speech-recognition",
+    "offline-first",
+    "sqlite-vec",
+    "model-context-protocol",
+    "ble-gatt",
+    "local-first-ai",
+    "android"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/TinkeringDao/Citta/releases/tag/v1.0.0",
+      "relation": "isIdenticalTo",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://github.com/TinkeringDao/Citta",
+      "relation": "isSupplementTo",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://tinkeringdao.dev",
+      "relation": "isPartOf",
+      "resource_type": "other"
+    }
+  ]
+}

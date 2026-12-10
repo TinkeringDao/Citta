@@ -16,6 +16,8 @@
 <p align="center">
   <a href="https://github.com/TinkeringDao/Citta/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/TinkeringDao/Citta/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/TinkeringDao/Citta/actions/workflows/security.yml"><img alt="Security" src="https://github.com/TinkeringDao/Citta/actions/workflows/security.yml/badge.svg" /></a>
+  <a href="https://doi.org/10.5281/zenodo.25066926"><img alt="Zenodo Software DOI" src="https://zenodo.org/badge/DOI/10.5281/zenodo.25066926.svg" /></a>
+  <a href="https://orcid.org/0009-0000-9750-8713"><img alt="ORCID" src="https://img.shields.io/badge/ORCID-0009--0000--9750--8713-A6CE39.svg" /></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/License-Apache_2.0-C92A2A.svg" /></a>
   <a href="https://github.com/BasedHardware/omi"><img alt="Hardware: Based Hardware Omi CV1" src="https://img.shields.io/badge/Hardware-Omi_CV1_BLE_%2B_SD-14181C.svg" /></a>
   <img alt="Stack: Python 3.12 + Kotlin Compose" src="https://img.shields.io/badge/Stack-FastAPI_%7C_Kotlin_Compose_%7C_Docker-34363E.svg" />
@@ -29,6 +31,7 @@
   <a href="#curated-model-catalog">Models</a> ·
   <a href="#modular-memory--mcp">Memory &amp; MCP</a> ·
   <a href="#security-architecture">Security</a> ·
+  <a href="#open-patent-grant-defensive-prior-art--citation">Prior-Art &amp; Citation</a> ·
   <a href="#attribution--license">License</a>
 </p>
 
@@ -227,6 +230,32 @@ python3 scripts/check_opsec.py
 
 # Run pure-Kotlin Android protocol & policy unit tests
 cd android_app && ./gradlew testDebugUnitTest
+```
+
+---
+
+## Open Patent Grant, Defensive Prior-Art & Citation
+
+To ensure this self-hosted wearable custody, local verification, and privacy-first memory architecture remains permanently open and free from third-party enclosure or patent lock-in, **Citta** combines an explicit open-source patent license with multi-anchor statutory defensive publication (*Sperrveröffentlichung*):
+
+1. **Royalty-Free Patent License & Defensive Termination ([`Apache-2.0` Section 3](LICENSE))** — Every contributor grants a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable patent license to make, use, sell, import, and distribute Citta. Any entity initiating patent litigation alleging that Citta constitutes direct or contributory patent infringement automatically terminates all patent licenses granted to it under `Apache-2.0`.
+2. **Permanent Prior-Art Public Disclosure (`Art. 54(2) EPC`, `§ 3 Abs. 1 PatG`, `35 U.S.C. § 102(a)(1)`)** — Citta's four core mechanisms — (i) clean-room pure-Kotlin BLE GATT and Gen-3 SD NAND ring-buffer custody (`OmiProtocolCore.kt` + `CustodySpoolStore.kt`) with server-confirmed read-pointer advancement, (ii) local `Silero VAD` + `CAM++` speaker-quarantined multilingual ASR/offline `IndicTrans2` translation and quote-grounded action-item verification, (iii) zero-external-database `SQLite FTS5` (German umlaut folding) + `sqlite-vec` 4-way RRF hybrid memory with temporal invalidation and scope-restricted `/mcp`, and (iv) DNS-pinned per-hop TLS-SNI SSRF egress (`safe_egress_request`) + fail-closed SHA-256 commit-pinned model supply-chain verification + zero-`docker.sock` LLM supervision — are anchored in the permanent scholarly and software-preservation record via:
+   - **CERN Zenodo Software Archive (`v1.0.0`, `Apache-2.0`)** — [`https://doi.org/10.5281/zenodo.25066926`](https://doi.org/10.5281/zenodo.25066926)
+   - **DigiCert `RFC 3161` SHA-512 Cryptographic Timestamp Token (`.tsr`)** — Archived alongside `Citta-v1.0.0.tar.gz` on Zenodo
+   - **Software Heritage (`SWHID`) & SSH-Signed Git History** — Content-addressed source archival + [`CITATION.cff`](CITATION.cff) & [`.zenodo.json`](.zenodo.json)
+   - **Author ORCID** — [`0009-0000-9750-8713`](https://orcid.org/0009-0000-9750-8713) (`Arackal Sanu, Vaisakhan`, TinkeringDao Labs)
+
+```bibtex
+@software{arackalsanu2026citta,
+  author       = {Arackal Sanu, Vaisakhan},
+  title        = {Citta: Self-Hosted, Privacy-First Wearable Memory System for Omi CV1 Hardware},
+  version      = {1.0.0},
+  publisher    = {TinkeringDao Labs / CERN Zenodo},
+  year         = {2026},
+  month        = {12},
+  doi          = {10.5281/zenodo.25066926},
+  url          = {https://github.com/TinkeringDao/Citta}
+}
 ```
 
 ---

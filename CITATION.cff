@@ -1,0 +1,55 @@
+cff-version: "1.2.0"
+title: "Citta: Self-Hosted, Privacy-First Wearable Memory System for Omi CV1 Hardware"
+message: "If you use Citta or reference its clean-room Omi CV1 BLE/SD-card custody stack, quote-grounded wearable action-item extraction, local multilingual ASR/translation pipeline, or DNS-pinned per-hop SSRF and fail-closed SHA-256 model-pinning security architecture, please cite this software using the metadata below."
+type: software
+version: "1.0.0"
+doi: "10.5281/zenodo.25066926"
+date-released: "2026-12-10"
+license: Apache-2.0
+repository-code: "https://github.com/TinkeringDao/Citta"
+url: "https://github.com/TinkeringDao/Citta"
+abstract: >-
+  Open-source, self-hosted, privacy-first wearable memory system engineered for
+  Based Hardware's MIT-licensed Omi Consumer Version 1 (CV1) wearable pendant
+  with zero cloud lock-in. Unites a clean-room pure-Kotlin BLE GATT and Gen-3
+  SD NAND ring-buffer custody relay with zero precompiled native .so blobs, a
+  local multilingual speech and verification pipeline (Silero VAD with
+  quiet-pendant peak gain normalization, CAM++ speaker-identity gating,
+  Parakeet-TDT-0.6B-v3 / faster-whisper / IndicConformer-600M-RNNT CPU ASR,
+  offline IndicTrans2-200M INT8 22-Indian-language translation, and
+  quote-grounded action-item verification), embedded SQLite FTS5 (German umlaut
+  folding) + sqlite-vec 4-way Reciprocal Rank Fusion hybrid memory with
+  temporal invalidation, pluggable external memory sinks and a scope-restricted
+  MCP endpoint (/mcp), and defense-in-depth self-hosting security (256-bit QR
+  pairing to Argon2id scoped Bearer tokens, DNS-pinned per-hop TLS-SNI SSRF
+  egress protection, fail-closed SHA-256 and immutable commit-URL model
+  pinning, zero-docker.sock LLM supervision, and non-root read-only
+  containers).
+authors:
+  - family-names: "Arackal Sanu"
+    given-names: "Vaisakhan"
+    affiliation: "TinkeringDao Labs"
+    orcid: "https://orcid.org/0009-0000-9750-8713"
+contact:
+  - name: "TinkeringDao Labs"
+    email: "hello@tinkeringdao.dev"
+    website: "https://tinkeringdao.dev"
+identifiers:
+  - type: doi
+    value: "10.5281/zenodo.25066926"
+    description: "CERN Zenodo Software Archive DOI (v1.0.0)"
+  - type: url
+    value: "https://github.com/TinkeringDao/Citta/releases/tag/v1.0.0"
+    description: "Signed GitHub Release v1.0.0"
+keywords:
+  - wearable-ai
+  - self-hosted
+  - privacy-engineering
+  - omi-cv1
+  - speech-recognition
+  - offline-first
+  - sqlite-vec
+  - model-context-protocol
+  - ble-gatt
+  - local-first-ai
+  - android
