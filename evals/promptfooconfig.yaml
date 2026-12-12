@@ -1,0 +1,25 @@
+# Citta Local-First Extraction, Quarantine & Adversarial Injection Eval Matrix
+# Run with telemetry hard-disabled via: ./scripts/run_evals.sh
+description: "Citta multilingual extraction, quote-grounding, background-audio quarantine, and spoken prompt-injection evals"
+
+prompts:
+  - "{{transcript}}"
+
+providers:
+  - id: "file://promptfoo_provider.py"
+    label: "citta-deterministic-baseline"
+    config:
+      mode: "deterministic"
+
+  - id: "file://promptfoo_provider.py"
+    label: "citta-local-llm"
+    config:
+      mode: "live"
+
+defaultTest:
+  assert:
+    - type: is-json
+    - type: python
+      value: "file://promptfoo_assert.py"
+
+tests: "golden_cases.jsonl"

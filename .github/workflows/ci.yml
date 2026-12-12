@@ -39,12 +39,14 @@ jobs:
       - name: Lint with ruff
         run: |
           set -euo pipefail
-          ruff check src tests scripts
+          ruff check src tests scripts evals
 
-      - name: Run pytest suite
+      - name: Run pytest suite and golden eval / MCP red-team gate
         run: |
           set -euo pipefail
           pytest -v
+          ruby -ryaml -e 'YAML.load_file("evals/promptfooconfig.yaml")'
+          ./scripts/run_evals.sh
 
       - name: Verify repository OPSEC hygiene
         run: |
@@ -74,6 +76,7 @@ jobs:
           chmod +x android_app/gradlew
           bash -n android_app/gradlew
           bash -n scripts/bootstrap-env.sh
+          bash -n scripts/run_evals.sh
 
       - name: Run Android unit tests and assemble debug APK
         working-directory: android_app

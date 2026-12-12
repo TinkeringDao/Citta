@@ -54,3 +54,7 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Local Promptfoo Eval Caches & Ephemeral Run Outputs
+.promptfoo/
+evals/.results-*.json
