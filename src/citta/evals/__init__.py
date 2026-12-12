@@ -18,8 +18,15 @@ from citta.memory.embeddings import EmbeddingEngine
 from citta.memory.mcp_server import handle_mcp_request
 from citta.memory.store import CittaStore
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-GOLDEN_DATASET_PATH = REPO_ROOT / "evals" / "golden_cases.jsonl"
+
+def _default_golden_dataset_path() -> Path:
+    src_candidate = Path(__file__).resolve().parents[3] / "evals" / "golden_cases.jsonl"
+    if src_candidate.is_file():
+        return src_candidate
+    return Path.cwd() / "evals" / "golden_cases.jsonl"
+
+
+GOLDEN_DATASET_PATH = _default_golden_dataset_path()
 
 
 @dataclass(frozen=True)
