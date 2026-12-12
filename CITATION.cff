@@ -2,9 +2,9 @@ cff-version: "1.2.0"
 title: "Citta: Self-Hosted, Privacy-First Wearable Memory System for Omi CV1 Hardware"
 message: "If you use Citta or reference its clean-room Omi CV1 BLE/SD-card custody stack, quote-grounded wearable action-item extraction, local multilingual ASR/translation pipeline, or DNS-pinned per-hop SSRF and fail-closed SHA-256 model-pinning security architecture, please cite this software using the metadata below."
 type: software
-version: "1.0.1"
+version: "1.0.2"
 doi: "10.5281/zenodo.25066925"
-date-released: "2026-12-10"
+date-released: "2026-12-12"
 license: Apache-2.0
 repository-code: "https://github.com/TinkeringDao/Citta"
 url: "https://github.com/TinkeringDao/Citta"

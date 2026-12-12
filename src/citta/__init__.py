@@ -1,3 +1,3 @@
 """Citta — self-hosted, privacy-first wearable memory system."""
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"

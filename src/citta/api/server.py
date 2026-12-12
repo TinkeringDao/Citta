@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -40,7 +41,7 @@ from citta.memory import (
     MemoryBackendRegistry,
     handle_mcp_request,
 )
-from citta.models import CATALOG_BY_ID, PRESETS_BY_ID, ModelManager, ModelSecurityError
+from citta.models import CATALOG_BY_ID, PRESETS_BY_ID, CatalogModel, ModelManager, ModelSecurityError
 from citta.protocol.packet_assembler import AssembledOpusFrame, OmiPacketAssembler
 from citta.protocol.ring_custody import RING_RECORD_BYTES, unpack_ring_record
 from citta.security import (
@@ -414,12 +415,24 @@ def create_app(
     # ------------------------------------------------------------------
     # Model Catalog, Hardware Presets, Downloads & Zero-Docker-Sock Reload
     # ------------------------------------------------------------------
+    async def _reload_downloaded_model(model: CatalogModel) -> None:
+        if model.stage == "embedding":
+            await asyncio.to_thread(embedder.try_load, model_manager.model_dir(model))
+        elif model.stage in ("asr", "indic_asr", "translation", "voiceprint"):
+            await asyncio.to_thread(audio_pipeline.reload_models)
+        elif (
+            model.stage == "llm"
+            and runtime_paths.llm_supervisor_url
+            and settings_store.get().llm_model_id == model.id
+        ):
+            await model_manager.reload_llm_supervisor(model.id)
+
     @app.get("/v1/models/catalog")
     def models_catalog(_principal: DevicePrincipal = Depends(require_principal)):
         return model_manager.list_catalog()
 
     @app.post("/v1/models/preset")
-    def apply_preset(
+    async def apply_preset(
         req: PresetApplyRequest,
         _principal: DevicePrincipal = Depends(require_scope("admin")),
     ):
@@ -447,19 +460,32 @@ def create_app(
         settings_store.update(patch, resolve_dns=resolve_egress_dns)
         jobs = []
         if req.start_downloads:
-            for mid in preset.models:
-                m = CATALOG_BY_ID[mid]
-                if m.artifacts and not model_manager.is_installed(m, indic_lang=req.indic_language):
-                    jobs.append(model_manager.start_catalog_download(mid, indic_lang=req.indic_language).to_dict())
+            try:
+                for mid in preset.models:
+                    m = CATALOG_BY_ID[mid]
+                    if m.artifacts and not model_manager.is_installed(m, indic_lang=req.indic_language):
+                        jobs.append(
+                            model_manager.start_catalog_download(
+                                mid,
+                                indic_lang=req.indic_language,
+                                on_complete=_reload_downloaded_model,
+                            ).to_dict()
+                        )
+            except (ModelSecurityError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"preset": preset.to_dict(), "settings": settings_store.get_redacted(), "jobs": jobs}
 
     @app.post("/v1/models/download")
-    def download_model(
+    async def download_model(
         req: ModelDownloadRequest,
         _principal: DevicePrincipal = Depends(require_scope("admin")),
     ):
         try:
-            job = model_manager.start_catalog_download(req.model_id, indic_lang=req.indic_language)
+            job = model_manager.start_catalog_download(
+                req.model_id,
+                indic_lang=req.indic_language,
+                on_complete=_reload_downloaded_model,
+            )
         except (ModelSecurityError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"job": job.to_dict()}

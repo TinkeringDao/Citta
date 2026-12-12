@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import logging
 import re
 import shutil
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -87,6 +88,7 @@ class ModelManager:
         self.llm_supervisor_url = llm_supervisor_url.rstrip("/")
         self.llm_supervisor_secret = llm_supervisor_secret
         self._jobs: dict[str, DownloadJob] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
         self._lock = threading.Lock()
 
     def resolve_safe_path(self, *parts: str) -> Path:
@@ -232,6 +234,7 @@ class ModelManager:
         model_id: str,
         *,
         indic_lang: str = "",
+        on_complete: Callable[[CatalogModel], Awaitable[Any] | Any] | None = None,
     ) -> DownloadJob:
         del indic_lang
         if model_id not in CATALOG_BY_ID:
@@ -248,20 +251,25 @@ class ModelManager:
                     f"Model '{model_id}' artifact '{art.filename}' is missing a pinned SHA-256 checksum."
                 )
 
-        job = DownloadJob(
-            job_id=f"dl_{uuid.uuid4().hex[:10]}",
-            model_id=model_id,
-            status="queued",
-            started_at=time.time(),
-        )
+        loop = asyncio.get_running_loop()
+
         with self._lock:
+            for existing in self._jobs.values():
+                if existing.model_id == model_id and existing.status in ("queued", "downloading", "verifying"):
+                    return existing
+            job = DownloadJob(
+                job_id=f"dl_{uuid.uuid4().hex[:10]}",
+                model_id=model_id,
+                status="queued",
+                started_at=time.time(),
+            )
             self._jobs[job.job_id] = job
 
         async def _runner() -> None:
             job.status = "downloading"
-            dest = self.model_dir(model)
-            dest.mkdir(parents=True, exist_ok=True)
             try:
+                dest = self.model_dir(model)
+                dest.mkdir(parents=True, exist_ok=True)
                 for art in artifacts:
                     await self.download_artifact(
                         art,
@@ -270,15 +278,33 @@ class ModelManager:
                         require_sha256=not self.allow_unpinned_models,
                         enforce_catalog_hosts=True,
                     )
-                job.status = "completed"
-                job.finished_at = time.time()
             except Exception as exc:
                 logger.warning("Model download %s failed: %s", model_id, exc)
                 job.status = "failed"
                 job.error = str(exc)
                 job.finished_at = time.time()
+                return
 
-        asyncio.create_task(_runner())
+            if on_complete is not None:
+                try:
+                    result = on_complete(model)
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception as exc:
+                    logger.warning("Post-download reload for %s failed: %s", model_id, exc)
+
+            job.status = "completed"
+            job.finished_at = time.time()
+
+        task = loop.create_task(_runner())
+        with self._lock:
+            self._tasks.add(task)
+
+        def _cleanup_task(done_task: asyncio.Task[Any]) -> None:
+            with self._lock:
+                self._tasks.discard(done_task)
+
+        task.add_done_callback(_cleanup_task)
         return job
 
     def validate_custom_download_request(
