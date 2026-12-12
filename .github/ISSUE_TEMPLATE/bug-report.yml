@@ -1,0 +1,62 @@
+name: Report a Bug
+description: Something broken, failing to install, or throwing an error? Tell us in plain words — technical logs are optional.
+title: "[Bug]: "
+labels: ["bug", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Tell us in simple words what went wrong.** Only the first box below is required — you can skip the optional developer section at the bottom if you are unsure.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What went wrong?
+      description: One or two plain sentences describing what happened vs. what you expected.
+      placeholder: Example - When downloading the speech model in the Android app, I got HTTP 500 Internal Server Error.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Where did this happen?
+      options:
+        - Docker / Gateway Server
+        - Android Companion App
+        - Omi CV1 BLE / SD Card Sync
+        - Local Models (ASR / LLM / Voiceprint)
+        - Memory / SQLite / MCP
+        - Setup / Install / Docs
+        - Other
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy & Secret Check
+      options:
+        - label: I removed any Bearer tokens, pairing QR secrets, Tailscale hostnames, or private audio transcripts before posting.
+          required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+        ### Optional - Environment & Logs
+        *Feel free to leave any of these blank and click **Create** right away.*
+
+  - type: input
+    id: environment
+    attributes:
+      label: Version & Environment (optional)
+      description: Citta version/commit, OS/Docker host (Linux / macOS / Windows / Pi 5), and Android phone/OS if relevant.
+      placeholder: Example - Citta v1.0.2, Ubuntu 24.04 Docker, Pixel 8 (Android 15)
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Steps to Reproduce & Logs (optional)
+      description: Any relevant output from `docker compose logs citta-gateway --tail=80` or Android error text.
+      render: text

@@ -1,0 +1,36 @@
+name: Suggest a Feature or Model
+description: Have an idea to streamline setup, add a local ASR/LLM model, or improve Omi CV1 support? Share it here.
+title: "[Feature]: "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Tell us what would make Citta more useful or easier to run.** Only the first box is required.
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Citta to do?
+      description: Plain English is plenty - describe the problem you want solved or the workflow you want.
+      placeholder: Example - One-click setup wizard or prebuilt Docker images on GHCR so non-technical users don't have to build locally.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area (optional)
+      options:
+        - Streamlined Setup / Install
+        - Android Companion App / UX
+        - Omi CV1 Hardware / BLE / SD Sync
+        - Local Model Catalog (ASR / LLM / Voiceprint)
+        - Memory Backends / MCP / Export
+        - Other
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Technical Notes or Links (optional)
+      description: Upstream model repo, HuggingFace link, hardware spec, or implementation ideas if you have them.
