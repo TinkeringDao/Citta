@@ -70,15 +70,16 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
 ```bash
-# Run Python backend + adversarial security tests, linter, OPSEC gate, and Kotlin unit tests
+# Run Python backend + security tests, golden evals / Promptfoo weight matrix, linter, OPSEC, and Kotlin tests
 uv sync --extra dev
-uv run pytest -v && uv run ruff check src tests scripts && python3 scripts/check_opsec.py
+uv run pytest -v && ./scripts/run_evals.sh && uv run ruff check src tests scripts evals && python3 scripts/check_opsec.py
+./scripts/run_evals.sh --live   # Optional: benchmark local Ollama / llama.cpp weights via telemetry-disabled Promptfoo
 cd android_app && ./gradlew testDebugUnitTest
 ```
 
 ## Security & Hardware Boundaries
 
-- **Auth & Egress Hardening ([`tests/test_security.py`](tests/test_security.py)):** One-time 256-bit pairing secret exchanges for Argon2id-hashed scoped Bearer tokens (`admin`, `device`, `mcp`); Swagger/OpenAPI is disabled by default; outbound HTTP uses DNS-pinned per-hop IP validation (`safe_egress_request`) blocking RFC 1918, loopback, link-local, and cloud metadata (`169.254.0.0/16`) rebinding; model downloads enforce 64-char `SHA-256` digests fail-closed; and `citta-gateway` / `citta-llm` run without `docker.sock` (`cap_drop: [ALL]`, `no-new-privileges: true`).
+- **Auth, Egress & Prompt-Injection Hardening ([`tests/test_security.py`](tests/test_security.py), [`evals/`](evals/)):** One-time 256-bit pairing secret exchanges for Argon2id-hashed scoped Bearer tokens (`admin`, `device`, `mcp`); Swagger/OpenAPI is disabled by default; outbound HTTP uses DNS-pinned per-hop IP validation (`safe_egress_request`) blocking RFC 1918, loopback, link-local, and cloud metadata (`169.254.0.0/16`) rebinding; model downloads enforce 64-char `SHA-256` digests fail-closed; spoken indirect prompt-injection directives are quarantined across extraction and `/mcp` (`untrusted_spoken_data` boundary); and `citta-gateway` / `citta-llm` run without `docker.sock` (`cap_drop: [ALL]`, `no-new-privileges: true`).
 - **Operational Constraints:** CPU-only local LLM extraction (`gemma-4-e2b-q4` / `qwen3-4b-q4`) requires `>= 6 GB` RAM (`>= 2 GB` with `gemma-3-1b-q4` or BYOK OpenAI-compatible endpoint), and Gen-3 SD catch-up throughput is bounded by BLE GATT MTU (`~18–25 KB/s`).
 
 ## Documentation & Attribution

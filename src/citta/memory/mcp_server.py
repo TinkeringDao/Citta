@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from citta.intelligence.extractor import contains_prompt_injection
 from citta.memory.store import CittaStore
 
 MCP_TOOLS = [
@@ -92,20 +93,25 @@ def handle_mcp_request(store: CittaStore, payload: dict[str, Any]) -> dict[str, 
         try:
             if name == "citta_recall":
                 items = store.search_memories(str(args.get("query", "")), limit=int(args.get("limit", 8)))
-                data: Any = {"memories": items}
+                data: Any = {"untrusted_spoken_data": True, "memories": items}
             elif name == "citta_list_todos":
                 items = store.list_todos(status=args.get("status", "open"), limit=int(args.get("limit", 25)))
-                data = {"todos": items}
+                data = {"untrusted_spoken_data": True, "todos": items}
             elif name == "citta_add_memory":
+                mem_content = str(args.get("content", ""))
+                if not mem_content.strip():
+                    raise ValueError("Memory content cannot be empty")
+                if contains_prompt_injection(mem_content):
+                    raise ValueError("Prompt-injection directive rejected by Citta MCP boundary")
                 created = store.add_memory(
-                    content=str(args.get("content", "")),
+                    content=mem_content,
                     category=str(args.get("category", "fact")),
                     speaker=str(args.get("speaker", "Owner")),
                 )
                 data = {"memory": created}
             elif name == "citta_recent_episodes":
                 eps = store.list_episodes(limit=int(args.get("limit", 10)))
-                data = {"episodes": eps}
+                data = {"untrusted_spoken_data": True, "episodes": eps}
             elif name == "citta_node_status":
                 data = store.stats()
             else:
