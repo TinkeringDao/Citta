@@ -270,7 +270,8 @@ class ModelManager:
             self._jobs[job.job_id] = job
 
         async def _runner() -> None:
-            job.status = "downloading"
+            with self._lock:
+                job.status = "downloading"
             try:
                 dest = self.model_dir(model)
                 dest.mkdir(parents=True, exist_ok=True)
@@ -284,9 +285,10 @@ class ModelManager:
                     )
             except Exception as exc:
                 logger.warning("Model download %s failed: %s", model_id, exc)
-                job.status = "failed"
-                job.error = str(exc)
-                job.finished_at = time.time()
+                with self._lock:
+                    job.error = str(exc)
+                    job.finished_at = time.time()
+                    job.status = "failed"
                 return
 
             if on_complete is not None:
@@ -297,11 +299,21 @@ class ModelManager:
                 except Exception as exc:
                     logger.warning("Post-download reload for %s failed: %s", model_id, exc)
 
-            job.status = "completed"
-            job.finished_at = time.time()
+            with self._lock:
+                job.finished_at = time.time()
+                job.status = "completed"
 
         if loop is not None:
-            task = loop.create_task(_runner())
+            coro = _runner()
+            try:
+                task = loop.create_task(coro)
+            except Exception as exc:
+                coro.close()
+                with self._lock:
+                    job.error = str(exc)
+                    job.finished_at = time.time()
+                    job.status = "failed"
+                raise
             with self._lock:
                 self._tasks.add(task)
 
@@ -316,7 +328,14 @@ class ModelManager:
                 name=f"citta-download-{model_id}",
                 daemon=True,
             )
-            thread.start()
+            try:
+                thread.start()
+            except Exception as exc:
+                with self._lock:
+                    job.error = str(exc)
+                    job.finished_at = time.time()
+                    job.status = "failed"
+                raise
         return job
 
     def validate_custom_download_request(
@@ -353,18 +372,19 @@ class ModelManager:
             shutil.rmtree(target)
             if model.stage == "llm":
                 marker = self.models_dir / ACTIVE_LLM_MARKER
-                if marker.is_file():
+                if not marker.is_symlink() and marker.is_file():
                     try:
-                        current = marker.read_text(encoding="utf-8").strip()
+                        resolved_marker = self.resolve_safe_path("llm", ".active_model")
+                        with resolved_marker.open("rb") as f:
+                            current = f.read(4096).decode("utf-8", errors="replace").strip()
                         if current.startswith(f"llm/{model.id}/"):
-                            marker.unlink(missing_ok=True)
-                    except OSError:
+                            resolved_marker.unlink(missing_ok=True)
+                    except (OSError, ModelSecurityError):
                         pass
             return True
         return False
 
-    def persist_active_llm(self, model_id: str) -> str:
-        """Persist the selected catalog LLM relative path into `models/llm/.active_model` for restart autoload."""
+    def _catalog_llm_rel_path(self, model_id: str) -> str:
         if model_id not in CATALOG_BY_ID or CATALOG_BY_ID[model_id].stage != "llm":
             raise ModelSecurityError(f"'{model_id}' is not a valid catalog LLM model.")
         model = CATALOG_BY_ID[model_id]
@@ -372,8 +392,14 @@ class ModelManager:
             raise ModelSecurityError(f"Catalog LLM '{model_id}' has no GGUF artifact configured.")
         gguf_name = model.artifacts[0].filename
         self.resolve_safe_path("llm", model.id, gguf_name)
-        rel_path = f"llm/{model.id}/{gguf_name}"
+        return f"llm/{model.id}/{gguf_name}"
+
+    def persist_active_llm(self, model_id: str) -> str:
+        """Persist the selected catalog LLM relative path into `models/llm/.active_model` for restart autoload."""
+        rel_path = self._catalog_llm_rel_path(model_id)
         marker = self.resolve_safe_path("llm", ".active_model")
+        if marker.is_symlink():
+            raise ModelSecurityError("Refusing to write active LLM marker through a symlink.")
         marker.parent.mkdir(parents=True, exist_ok=True)
         tmp = marker.with_name(f".active_model.tmp.{uuid.uuid4().hex[:6]}")
         tmp.write_text(f"{rel_path}\n", encoding="utf-8")
@@ -396,7 +422,7 @@ class ModelManager:
         """Request zero-docker.sock `citta-llm` supervisor to switch active GGUF over private network."""
         if not self.llm_supervisor_url:
             return {"ok": False, "reason": "llm_supervisor_url not configured"}
-        rel_path = self.persist_active_llm(model_id)
+        rel_path = self._catalog_llm_rel_path(model_id)
         headers = {"Content-Type": "application/json"}
         if self.llm_supervisor_secret:
             headers["X-Citta-Supervisor-Secret"] = self.llm_supervisor_secret
@@ -407,4 +433,9 @@ class ModelManager:
                 json={"model_relative_path": rel_path},
             )
             resp.raise_for_status()
-            return resp.json()
+            body = resp.json()
+        try:
+            self.persist_active_llm(model_id)
+        except Exception as exc:
+            logger.warning("Could not persist active LLM marker after reload of %s: %s", model_id, exc)
+        return body

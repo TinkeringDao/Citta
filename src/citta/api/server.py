@@ -196,7 +196,7 @@ def create_app(
     def _persist_installed_local_llm(model_id: str) -> None:
         if model_id in CATALOG_BY_ID and CATALOG_BY_ID[model_id].stage == "llm":
             llm_model = CATALOG_BY_ID[model_id]
-            if model_manager.is_installed(llm_model):
+            if llm_model.artifacts and model_manager.is_installed(llm_model):
                 try:
                     model_manager.persist_active_llm(model_id)
                 except Exception as exc:
@@ -205,8 +205,14 @@ def create_app(
     async def _sync_local_llm_on_boot(model_id: str) -> None:
         if not runtime_paths.llm_supervisor_url:
             return
-        expected_rel = f"llm/{model_id}/{CATALOG_BY_ID[model_id].artifacts[0].filename}"
+        model = CATALOG_BY_ID.get(model_id)
+        if model is None or model.stage != "llm" or not model.artifacts:
+            return
+        expected_rel = f"llm/{model_id}/{model.artifacts[0].filename}"
         for attempt in range(3):
+            cfg = settings_store.get()
+            if cfg.llm_mode != "local" or cfg.llm_model_id != model_id or not model_manager.is_installed(model):
+                return
             try:
                 health = await model_manager.get_llm_supervisor_health()
                 if health.get("llama_running") and health.get("active_model") == expected_rel:
@@ -240,15 +246,16 @@ def create_app(
                 security.pairing_ttl_seconds,
             )
         node_cfg = settings_store.get()
+        boot_llm_id = ""
         if (
             node_cfg.llm_mode == "local"
             and node_cfg.llm_model_id in CATALOG_BY_ID
             and CATALOG_BY_ID[node_cfg.llm_model_id].stage == "llm"
+            and CATALOG_BY_ID[node_cfg.llm_model_id].artifacts
             and model_manager.is_installed(CATALOG_BY_ID[node_cfg.llm_model_id])
         ):
             _persist_installed_local_llm(node_cfg.llm_model_id)
-            if runtime_paths.llm_supervisor_url:
-                boot_sync_task = asyncio.create_task(_sync_local_llm_on_boot(node_cfg.llm_model_id))
+            boot_llm_id = node_cfg.llm_model_id
         if enable_mdns:
             mdns_announcer = MdnsAnnouncer(
                 node_name=node_cfg.node_name,
@@ -257,6 +264,8 @@ def create_app(
             )
             mdns_announcer.start()
         try:
+            if boot_llm_id and runtime_paths.llm_supervisor_url:
+                boot_sync_task = asyncio.create_task(_sync_local_llm_on_boot(boot_llm_id))
             yield
         finally:
             if boot_sync_task is not None and not boot_sync_task.done():

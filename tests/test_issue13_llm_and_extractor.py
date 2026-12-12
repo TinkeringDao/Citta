@@ -31,8 +31,9 @@ def test_dockerfile_llm_pins_base_and_preserves_backend_libraries() -> None:
     assert "ghcr.io/ggml-org/llama.cpp:server-b" in dockerfile
     assert "ghcr.io/ggml-org/llama.cpp:server-cuda-b" in gpu_compose
 
-    # Must preserve dynamic ggml backend shared libraries alongside llama-server
+    # Must preserve dynamic ggml backend shared libraries and optional CUDA runtime libs alongside llama-server
     assert "/opt/llama/" in dockerfile
+    assert "/usr/local/cuda/lib64" in dockerfile
     assert "ldconfig" in dockerfile
 
 
@@ -239,3 +240,124 @@ def test_model_manager_start_catalog_download_works_without_running_event_loop(
         time.sleep(0.02)
     else:
         raise AssertionError("Sync fallback download job did not complete")
+
+
+@pytest.mark.asyncio
+async def test_extractor_handles_think_braces_long_400_json_object_and_scrubs_secrets(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls = 0
+
+    def _reasoning_handler(req: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        body = json.loads(req.content.decode("utf-8"))
+        if "response_format" in body and body["response_format"].get("type") == "json_object":
+            padding = "x" * 300
+            return httpx.Response(400, json={"error": f"{padding} parameter 'json_object' is unsupported"})
+        if "response_format" in body:
+            return httpx.Response(400, json={"error": "json_schema also unsupported"})
+        reply = (
+            "<think>Need {content, category} and {title, due_hint, source_quote} keys.</think>\n"
+            "```text\nnotes\n```\n"
+            "```json\n"
+            '{"summary": "Shipped v1.0.3", "memories": [], "todos": [], "waiting_on": []}\n'
+            "```"
+        )
+        return httpx.Response(200, json={"choices": [{"message": {"content": reply}}]})
+
+    settings = NodeSettings(
+        owner_name="Alex",
+        llm_mode="byok",
+        llm_base_url="http://127.0.0.1:1234",
+        llm_byok_model="reasoning-model",
+    )
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_reasoning_handler)) as mock_client:
+        res = await extract_with_llm(
+            "Shipped v1.0.3.",
+            settings=settings,
+            allow_private_egress=True,
+            client=mock_client,
+            resolve_dns=False,
+        )
+    assert calls == 3
+    assert res.used_llm is True
+    assert res.summary == "Shipped v1.0.3"
+
+    # Verify WARNING log scrubs API key and URL query tokens on failure
+    secret_key = "sk-super-secret-token-99999"
+
+    def _echo_401(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text=f"Invalid key Bearer {secret_key}\r\nrejected")
+
+    bad_settings = NodeSettings(
+        owner_name="Alex",
+        llm_mode="byok",
+        llm_base_url="http://127.0.0.1:1234/v1?api_key=query-leak-secret",
+        llm_api_key=secret_key,
+        llm_byok_model="m",
+    )
+    with caplog.at_level(logging.WARNING, logger="citta.intelligence.extractor"):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(_echo_401)) as mock_client:
+            await extract_with_llm(
+                "Hello.",
+                settings=bad_settings,
+                allow_private_egress=True,
+                client=mock_client,
+                resolve_dns=False,
+            )
+    joined = "\n".join(r.message for r in caplog.records)
+    assert secret_key not in joined
+    assert "query-leak-secret" not in joined
+
+
+def test_llm_supervisor_rejects_symlinks_and_clears_state_on_stop(tmp_path: Path) -> None:
+    models_dir = tmp_path / "models"
+    (models_dir / "llm").mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "secret.txt"
+    outside.write_text("SECRET_TOKEN=leaked\n", encoding="utf-8")
+
+    # Symlinked .active_model pointing outside models_dir must be rejected without following
+    marker = models_dir / "llm" / ".active_model"
+    marker.symlink_to(outside)
+
+    secret = "s" * 32
+    app = create_supervisor_app(models_dir=models_dir, shared_secret=secret, dry_run=True, autoload=True)
+    with TestClient(app) as client:
+        r = client.get("/internal/health", headers={"X-Citta-Supervisor-Secret": secret})
+        assert r.status_code == 200
+        assert r.json() == {"ok": True, "active_model": "", "llama_running": False}
+
+    # In-tree symlink named *.gguf targeting non-.gguf file must be rejected post-resolve
+    marker.unlink()
+    non_gguf = models_dir / "notes.txt"
+    non_gguf.write_text("not a gguf", encoding="utf-8")
+    sneaky = models_dir / "llm" / "sneaky.gguf"
+    sneaky.symlink_to(non_gguf)
+    with pytest.raises(ValueError, match="gguf"):
+        app.state.supervisor.resolve_gguf_path("llm/sneaky.gguf")
+
+    # Calling stop() clears active_model cleanly
+    real_gguf = models_dir / "llm" / "gemma-3-1b-q4" / "google_gemma-3-1b-it-Q4_K_M.gguf"
+    real_gguf.parent.mkdir(parents=True, exist_ok=True)
+    real_gguf.write_bytes(b"GGUF")
+    app.state.supervisor.reload("llm/gemma-3-1b-q4/google_gemma-3-1b-it-Q4_K_M.gguf")
+    assert app.state.supervisor.status_snapshot()["llama_running"] is True
+    app.state.supervisor.stop()
+    assert app.state.supervisor.status_snapshot() == {"ok": True, "active_model": "", "llama_running": False}
+
+
+@pytest.mark.asyncio
+async def test_reload_llm_supervisor_does_not_clobber_active_marker_on_failure(tmp_path: Path) -> None:
+    models_dir = tmp_path / "models"
+    mm = ModelManager(
+        models_dir,
+        llm_supervisor_url="http://127.0.0.1:1",
+        llm_supervisor_secret="s" * 32,
+    )
+    first = mm.persist_active_llm("gemma-3-1b-q4")
+    with pytest.raises(httpx.HTTPError):
+        await mm.reload_llm_supervisor("gemma-4-e2b-q4")
+    marker = models_dir / "llm" / ".active_model"
+    assert marker.read_text(encoding="utf-8").strip() == first
+

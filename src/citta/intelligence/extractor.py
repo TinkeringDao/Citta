@@ -8,6 +8,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -202,33 +203,88 @@ _EXTRACTION_JSON_SCHEMA: dict[str, Any] = {
 
 
 def _parse_llm_json(raw_text: str) -> dict[str, Any]:
-    """Parse strict or markdown-fenced JSON returned by OpenAI-compatible chat endpoints."""
+    """Parse strict, markdown-fenced, or reasoning-prefixed JSON objects returned by chat endpoints."""
     text = (raw_text or "").strip()
     if not text:
         raise ValueError("Empty LLM response content")
     try:
         parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
     except json.JSONDecodeError:
-        fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
-        if fenced:
-            parsed = json.loads(fenced.group(1))
-        else:
-            start = text.find("{")
-            end = text.rfind("}")
-            if start == -1 or end <= start:
-                raise
-            parsed = json.loads(text[start : end + 1])
-    if not isinstance(parsed, dict):
-        raise ValueError("LLM extraction response must be a JSON object")
-    return parsed
+        pass
+
+    expected_keys = {"summary", "memories", "todos", "waiting_on"}
+
+    # Try non-greedy markdown code fences first
+    for m in re.finditer(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.DOTALL | re.IGNORECASE):
+        block = m.group(1).strip()
+        if not block:
+            continue
+        try:
+            parsed = json.loads(block)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+
+    # Fall back to scanning candidate '{' offsets with JSONDecoder.raw_decode
+    # (handles reasoning models emitting <think>...{...}...</think> prose before JSON)
+    decoder = json.JSONDecoder()
+    fallback_dict: dict[str, Any] | None = None
+    pos = 0
+    while True:
+        idx = text.find("{", pos)
+        if idx == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(text, idx)
+        except json.JSONDecodeError:
+            pos = idx + 1
+            continue
+        if isinstance(obj, dict):
+            if expected_keys.intersection(obj.keys()):
+                return obj
+            fallback_dict = obj
+        pos = max(end, idx + 1)
+
+    if fallback_dict is not None:
+        return fallback_dict
+    raise ValueError("LLM extraction response did not contain a valid JSON object")
 
 
-def _response_error_snippet(resp: httpx.Response) -> str:
+def _sanitize_url_for_log(raw_url: str) -> str:
+    """Strip credentials, query parameters, and fragments before logging an outbound endpoint URL."""
     try:
-        snippet = (resp.text or "").strip().replace("\n", " ")
+        parsed = urlparse(raw_url)
+        host = parsed.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        netloc = f"{host}:{parsed.port}" if parsed.port else host
+        if parsed.scheme and netloc:
+            return f"{parsed.scheme}://{netloc}{parsed.path or ''}"
+    except ValueError:
+        pass
+    return "<redacted-url>"
+
+
+def _scrub_secret_text(text: str, *, api_key: str = "") -> str:
+    cleaned = (text or "").replace("\r", " ").replace("\n", " ").strip()
+    if api_key:
+        cleaned = cleaned.replace(api_key, "[REDACTED]")
+    cleaned = re.sub(r"(?i)\bBearer\s+\S+", "Bearer [REDACTED]", cleaned)
+    return cleaned
+
+
+def _response_error_text(resp: httpx.Response, *, max_chars: int = 8192) -> str:
+    try:
+        return (resp.text or "")[:max_chars]
     except Exception:
-        snippet = ""
-    return snippet[:240]
+        return ""
+
+
+def _response_error_snippet(resp: httpx.Response, *, api_key: str = "") -> str:
+    return _scrub_secret_text(_response_error_text(resp, max_chars=2048), api_key=api_key)[:240]
 
 
 async def extract_with_llm(
@@ -319,9 +375,8 @@ async def extract_with_llm(
     try:
         resp = await _post_completion(payload)
         if resp.status_code in (400, 422):
-            err_body = _response_error_snippet(resp)
-            err_lower = err_body.lower()
-            if "json_schema" in err_lower or "response_format" in err_lower:
+            err_lower = _response_error_text(resp).lower()
+            if any(tok in err_lower for tok in ("json_schema", "json_object", "response_format")):
                 schema_payload = {
                     **base_payload,
                     "response_format": {"type": "json_schema", "json_schema": _EXTRACTION_JSON_SCHEMA},
@@ -333,17 +388,18 @@ async def extract_with_llm(
                 resp = await _post_completion(base_payload)
 
         if resp.status_code >= 400:
-            snippet = _response_error_snippet(resp)
+            snippet = _response_error_snippet(resp, api_key=api_key)
             detail = f"HTTP {resp.status_code}: {snippet}" if snippet else f"HTTP {resp.status_code}"
             raise RuntimeError(detail)
 
         raw_text = resp.json()["choices"][0]["message"]["content"]
         parsed = _parse_llm_json(raw_text)
     except Exception as exc:
+        safe_exc = _scrub_secret_text(str(exc), api_key=api_key)
         logger.warning(
             "LLM extraction failed against %s (%s); falling back to deterministic extraction",
-            chat_url,
-            exc,
+            _sanitize_url_for_log(chat_url),
+            safe_exc,
         )
         return det
 

@@ -65,17 +65,19 @@ class LlamaProcessSupervisor:
             candidate.relative_to(self.models_dir)
         except ValueError as exc:
             raise ValueError("Model path escapes models_dir.") from exc
+        if candidate.suffix.lower() != ".gguf":
+            raise ValueError("Resolved model file must have a .gguf extension.")
         if not candidate.is_file():
             raise FileNotFoundError(f"Model file not found: {raw}")
         return candidate
 
     def reload(self, rel_path: str, *, ctx_size: int = 8192, threads: int = 4) -> dict[str, Any]:
         gguf = self.resolve_gguf_path(rel_path)
+        resolved_rel = gguf.relative_to(self.models_dir).as_posix()
         ctx = max(1024, min(int(ctx_size), 32768))
         n_threads = max(1, min(int(threads), 64))
         with self._lock:
-            self.stop()
-            self.active_model = str(gguf.relative_to(self.models_dir))
+            self._stop_locked()
             if not self.dry_run:
                 cmd = [
                     self.llama_bin,
@@ -93,6 +95,7 @@ class LlamaProcessSupervisor:
                     "none",
                 ]
                 self._proc = subprocess.Popen(cmd)
+            self.active_model = resolved_rel
             return {
                 "ok": True,
                 "active_model": self.active_model,
@@ -102,9 +105,21 @@ class LlamaProcessSupervisor:
     def is_running(self) -> bool:
         """Return True iff `llama-server` is alive (or simulated active in dry_run)."""
         with self._lock:
-            if self.dry_run:
-                return bool(self.active_model)
-            return self._proc is not None and self._proc.poll() is None
+            return self._is_running_locked()
+
+    def _is_running_locked(self) -> bool:
+        if self.dry_run:
+            return bool(self.active_model)
+        return self._proc is not None and self._proc.poll() is None
+
+    def status_snapshot(self) -> dict[str, Any]:
+        """Return a consistent locked snapshot of supervisor and child liveness."""
+        with self._lock:
+            return {
+                "ok": True,
+                "active_model": self.active_model,
+                "llama_running": self._is_running_locked(),
+            }
 
     def discover_startup_model(self, explicit_rel_path: str = "") -> str | None:
         """Resolve an explicit, persisted, or installed GGUF path strictly confined inside `models_dir`."""
@@ -114,34 +129,50 @@ class LlamaProcessSupervisor:
                 gguf = self.resolve_gguf_path(explicit)
                 return gguf.relative_to(self.models_dir).as_posix()
             except (ValueError, FileNotFoundError) as exc:
-                logger.warning("Ignoring invalid CITTA_LLM_MODEL_PATH %r: %s", explicit, exc)
+                logger.warning("Ignoring invalid CITTA_LLM_MODEL_PATH: %s", exc)
+                return None
+
+        llm_root = self.models_dir / "llm"
+        if llm_root.is_symlink():
+            logger.warning("Rejected symlink llm directory under models_dir during startup discovery.")
+            return None
+        if llm_root.exists():
+            try:
+                llm_root.resolve().relative_to(self.models_dir)
+            except ValueError:
+                logger.warning("Rejected llm directory escaping models_dir during startup discovery.")
                 return None
 
         marker = self.models_dir / ACTIVE_LLM_MARKER
+        if marker.is_symlink():
+            logger.warning("Rejected symlink active LLM marker %s.", ACTIVE_LLM_MARKER.as_posix())
+            return None
         if marker.is_file():
             try:
-                raw_marker = marker.read_text(encoding="utf-8").strip().splitlines()
-                candidate = raw_marker[0].strip() if raw_marker else ""
-            except OSError as exc:
-                logger.warning("Could not read active LLM marker %s: %s", marker, exc)
-                candidate = ""
+                marker.resolve().relative_to(self.models_dir)
+                with marker.open("rb") as f:
+                    raw_text = f.read(4096).decode("utf-8", errors="replace")
+                raw_lines = raw_text.strip().splitlines()
+                candidate = raw_lines[0].strip() if raw_lines else ""
+            except (OSError, ValueError) as exc:
+                logger.warning("Could not read active LLM marker %s: %s", ACTIVE_LLM_MARKER.as_posix(), exc)
+                return None
             if candidate:
                 try:
                     gguf = self.resolve_gguf_path(candidate)
                     return gguf.relative_to(self.models_dir).as_posix()
                 except ValueError as exc:
-                    logger.warning("Rejected unsafe active LLM marker %r: %s", candidate, exc)
+                    logger.warning("Rejected unsafe active LLM marker in %s: %s", ACTIVE_LLM_MARKER.as_posix(), exc)
                     return None
                 except FileNotFoundError as exc:
-                    logger.warning("Persisted active LLM marker %r not found on disk: %s", candidate, exc)
+                    logger.warning("Persisted active LLM marker not found on disk: %s", exc)
 
-        llm_root = self.models_dir / "llm"
         if not llm_root.is_dir():
             return None
 
         candidates: list[tuple[int, float, str]] = []
         for path in sorted(llm_root.rglob("*.gguf")):
-            if not path.is_file():
+            if path.is_symlink() or not path.is_file():
                 continue
             try:
                 rel = path.relative_to(self.models_dir).as_posix()
@@ -173,14 +204,24 @@ class LlamaProcessSupervisor:
             logger.warning("Failed to auto-load local LLM %s on startup: %s", rel_path, exc)
             return None
 
-    def stop(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
+    def _stop_locked(self) -> None:
+        proc = self._proc
         self._proc = None
+        self.active_model = ""
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
 
 
 def create_supervisor_app(
@@ -223,11 +264,7 @@ def create_supervisor_app(
     @app.get("/internal/health")
     def health(x_citta_supervisor_secret: str | None = Header(default=None)):
         _require_secret(x_citta_supervisor_secret)
-        return {
-            "ok": True,
-            "active_model": supervisor.active_model,
-            "llama_running": supervisor.is_running(),
-        }
+        return supervisor.status_snapshot()
 
     @app.post("/internal/reload")
     def reload_model(
