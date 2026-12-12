@@ -149,6 +149,88 @@ def extract_deterministic(
     return result
 
 
+_EXTRACTION_JSON_SCHEMA: dict[str, Any] = {
+    "name": "citta_extraction",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "summary": {"type": "string"},
+            "memories": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "content": {"type": "string"},
+                        "category": {"type": "string"},
+                    },
+                    "required": ["content", "category"],
+                },
+            },
+            "todos": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "title": {"type": "string"},
+                        "due_hint": {"type": "string"},
+                        "source_quote": {"type": "string"},
+                    },
+                    "required": ["title", "due_hint", "source_quote"],
+                },
+            },
+            "waiting_on": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "person": {"type": "string"},
+                        "item": {"type": "string"},
+                        "source_quote": {"type": "string"},
+                    },
+                    "required": ["person", "item", "source_quote"],
+                },
+            },
+        },
+        "required": ["summary", "memories", "todos", "waiting_on"],
+    },
+}
+
+
+def _parse_llm_json(raw_text: str) -> dict[str, Any]:
+    """Parse strict or markdown-fenced JSON returned by OpenAI-compatible chat endpoints."""
+    text = (raw_text or "").strip()
+    if not text:
+        raise ValueError("Empty LLM response content")
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+        if fenced:
+            parsed = json.loads(fenced.group(1))
+        else:
+            start = text.find("{")
+            end = text.rfind("}")
+            if start == -1 or end <= start:
+                raise
+            parsed = json.loads(text[start : end + 1])
+    if not isinstance(parsed, dict):
+        raise ValueError("LLM extraction response must be a JSON object")
+    return parsed
+
+
+def _response_error_snippet(resp: httpx.Response) -> str:
+    try:
+        snippet = (resp.text or "").strip().replace("\n", " ")
+    except Exception:
+        snippet = ""
+    return snippet[:240]
+
+
 async def extract_with_llm(
     transcript: str,
     *,
@@ -192,6 +274,8 @@ async def extract_with_llm(
     if not endpoint:
         return det
 
+    chat_url = f"{endpoint}/chat/completions" if endpoint.endswith("/v1") else f"{endpoint}/v1/chat/completions"
+
     system_prompt = (
         f"You are Citta, a grounded personal memory extractor for {settings.owner_name}. "
         "Return ONLY valid JSON with keys: summary (string), memories (list of {content, category}), "
@@ -199,38 +283,68 @@ async def extract_with_llm(
         "Only extract todos if there is an explicit commitment or reminder; every source_quote MUST be verbatim from the transcript."
     )
     user_content = transcript if not english_reading else f"{transcript}\n\nEnglish reading: {english_reading}"
-    payload: dict[str, Any] = {
+    base_payload: dict[str, Any] = {
         "model": model_name,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_content[:4000]},
         ],
         "temperature": 0.1,
-        "response_format": {"type": "json_object"},
-        "chat_template_kwargs": {"enable_thinking": False},
     }
+    payload: dict[str, Any] = {
+        **base_payload,
+        "response_format": {"type": "json_object"},
+    }
+    if settings.llm_mode == "local":
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
-    try:
-        resp = await safe_egress_request(
+    async def _post_completion(req_payload: dict[str, Any]) -> httpx.Response:
+        return await safe_egress_request(
             "POST",
-            f"{endpoint}/v1/chat/completions",
+            chat_url,
             allow_private=endpoint_allow_private,
             max_redirects=0,
             headers=headers,
-            json=payload,
+            json=req_payload,
             timeout=25.0,
             client=client,
             resolve_dns=resolve_dns,
             resolver=resolver,
         )
-        resp.raise_for_status()
+
+    try:
+        resp = await _post_completion(payload)
+        if resp.status_code in (400, 422):
+            err_body = _response_error_snippet(resp)
+            err_lower = err_body.lower()
+            if "json_schema" in err_lower or "response_format" in err_lower:
+                schema_payload = {
+                    **base_payload,
+                    "response_format": {"type": "json_schema", "json_schema": _EXTRACTION_JSON_SCHEMA},
+                }
+                resp = await _post_completion(schema_payload)
+                if resp.status_code in (400, 422):
+                    resp = await _post_completion(base_payload)
+            elif any(tok in err_lower for tok in ("chat_template_kwargs", "unrecognized", "unknown", "extra")):
+                resp = await _post_completion(base_payload)
+
+        if resp.status_code >= 400:
+            snippet = _response_error_snippet(resp)
+            detail = f"HTTP {resp.status_code}: {snippet}" if snippet else f"HTTP {resp.status_code}"
+            raise RuntimeError(detail)
+
         raw_text = resp.json()["choices"][0]["message"]["content"]
-        parsed = json.loads(raw_text)
+        parsed = _parse_llm_json(raw_text)
     except Exception as exc:
-        logger.debug("LLM extraction unavailable (%s); using deterministic result", exc)
+        logger.warning(
+            "LLM extraction failed against %s (%s); falling back to deterministic extraction",
+            chat_url,
+            exc,
+        )
         return det
 
     out = ExtractionResult(

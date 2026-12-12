@@ -39,6 +39,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.llm
+      args:
+        LLAMA_BASE_IMAGE: "${CITTA_LLAMA_BASE_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-b8882}"
     image: ghcr.io/tinkeringdao/citta-llm:latest
     container_name: citta-llm
     restart: unless-stopped
@@ -54,6 +56,7 @@ services:
       CITTA_MODELS_DIR: /data/models
       CITTA_LLM_SUPERVISOR_SECRET: "${CITTA_LLM_SUPERVISOR_SECRET:?Set CITTA_LLM_SUPERVISOR_SECRET in .env}"
       CITTA_LLM_SUPERVISOR_PORT: "8096"
+      CITTA_LLM_AUTOLOAD: "${CITTA_LLM_AUTOLOAD:-true}"
     volumes:
       - citta_models:/data/models:ro
     networks:

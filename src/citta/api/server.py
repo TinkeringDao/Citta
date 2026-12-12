@@ -193,9 +193,37 @@ def create_app(
     mdns_announcer: MdnsAnnouncer | None = None
     bootstrap_challenge_holder: dict[str, Any] = {"challenge": None}
 
+    def _persist_installed_local_llm(model_id: str) -> None:
+        if model_id in CATALOG_BY_ID and CATALOG_BY_ID[model_id].stage == "llm":
+            llm_model = CATALOG_BY_ID[model_id]
+            if model_manager.is_installed(llm_model):
+                try:
+                    model_manager.persist_active_llm(model_id)
+                except Exception as exc:
+                    logger.warning("Could not persist active LLM marker for %s: %s", model_id, exc)
+
+    async def _sync_local_llm_on_boot(model_id: str) -> None:
+        if not runtime_paths.llm_supervisor_url:
+            return
+        expected_rel = f"llm/{model_id}/{CATALOG_BY_ID[model_id].artifacts[0].filename}"
+        for attempt in range(3):
+            try:
+                health = await model_manager.get_llm_supervisor_health()
+                if health.get("llama_running") and health.get("active_model") == expected_rel:
+                    return
+                await model_manager.reload_llm_supervisor(model_id)
+                logger.info("Synchronized local LLM %s with citta-llm supervisor on boot", model_id)
+                return
+            except Exception as exc:
+                if attempt < 2:
+                    await asyncio.sleep(2.0)
+                else:
+                    logger.warning("Could not sync local LLM %s with citta-llm on boot: %s", model_id, exc)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         nonlocal mdns_announcer
+        boot_sync_task: asyncio.Task[Any] | None = None
         challenge = security.ensure_bootstrap_pairing(
             lan_url=runtime_paths.lan_url,
             tailscale_url=runtime_paths.tailscale_url,
@@ -211,8 +239,17 @@ def create_app(
                 challenge.qr_uri,
                 security.pairing_ttl_seconds,
             )
+        node_cfg = settings_store.get()
+        if (
+            node_cfg.llm_mode == "local"
+            and node_cfg.llm_model_id in CATALOG_BY_ID
+            and CATALOG_BY_ID[node_cfg.llm_model_id].stage == "llm"
+            and model_manager.is_installed(CATALOG_BY_ID[node_cfg.llm_model_id])
+        ):
+            _persist_installed_local_llm(node_cfg.llm_model_id)
+            if runtime_paths.llm_supervisor_url:
+                boot_sync_task = asyncio.create_task(_sync_local_llm_on_boot(node_cfg.llm_model_id))
         if enable_mdns:
-            node_cfg = settings_store.get()
             mdns_announcer = MdnsAnnouncer(
                 node_name=node_cfg.node_name,
                 port=int(os.getenv("CITTA_PORT", "8000")),
@@ -222,6 +259,12 @@ def create_app(
         try:
             yield
         finally:
+            if boot_sync_task is not None and not boot_sync_task.done():
+                boot_sync_task.cancel()
+                try:
+                    await boot_sync_task
+                except asyncio.CancelledError:
+                    pass
             if mdns_announcer is not None:
                 mdns_announcer.stop()
 
@@ -410,6 +453,9 @@ def create_app(
             settings_store.update(patch, resolve_dns=resolve_egress_dns)
         except (ValueError, EgressBlockedError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        updated = settings_store.get()
+        if updated.llm_mode == "local" and ("llm_model_id" in patch or "llm_mode" in patch):
+            _persist_installed_local_llm(updated.llm_model_id)
         return {"settings": settings_store.get_redacted()}
 
     # ------------------------------------------------------------------
@@ -420,12 +466,10 @@ def create_app(
             await asyncio.to_thread(embedder.try_load, model_manager.model_dir(model))
         elif model.stage in ("asr", "indic_asr", "translation", "voiceprint"):
             await asyncio.to_thread(audio_pipeline.reload_models)
-        elif (
-            model.stage == "llm"
-            and runtime_paths.llm_supervisor_url
-            and settings_store.get().llm_model_id == model.id
-        ):
-            await model_manager.reload_llm_supervisor(model.id)
+        elif model.stage == "llm" and settings_store.get().llm_model_id == model.id:
+            _persist_installed_local_llm(model.id)
+            if runtime_paths.llm_supervisor_url:
+                await model_manager.reload_llm_supervisor(model.id)
 
     @app.get("/v1/models/catalog")
     def models_catalog(_principal: DevicePrincipal = Depends(require_principal)):
@@ -458,6 +502,8 @@ def create_app(
             elif m.stage == "llm":
                 patch["llm_model_id"] = mid
         settings_store.update(patch, resolve_dns=resolve_egress_dns)
+        if preset.llm_mode == "local" and "llm_model_id" in patch:
+            _persist_installed_local_llm(str(patch["llm_model_id"]))
         jobs = []
         if req.start_downloads:
             try:
@@ -524,11 +570,13 @@ def create_app(
             reload_info["embedding_backend"] = embedder.backend_name
         elif model.stage in ("asr", "indic_asr", "translation", "voiceprint"):
             reload_info["audio"] = audio_pipeline.reload_models()
-        elif model.stage == "llm" and runtime_paths.llm_supervisor_url:
-            try:
-                reload_info["supervisor"] = await model_manager.reload_llm_supervisor(model.id)
-            except Exception as exc:
-                reload_info["supervisor"] = {"ok": False, "error": str(exc)}
+        elif model.stage == "llm":
+            _persist_installed_local_llm(model.id)
+            if runtime_paths.llm_supervisor_url:
+                try:
+                    reload_info["supervisor"] = await model_manager.reload_llm_supervisor(model.id)
+                except Exception as exc:
+                    reload_info["supervisor"] = {"ok": False, "error": str(exc)}
         return {"activated": model.id, "stage": model.stage, "reload": reload_info}
 
     @app.delete("/v1/models/{model_id}")

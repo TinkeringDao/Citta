@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_MODEL_REDIRECTS = 5
+ACTIVE_LLM_MARKER = Path("llm") / ".active_model"
 
 
 def is_valid_sha256(digest: str) -> bool:
@@ -251,7 +252,10 @@ class ModelManager:
                     f"Model '{model_id}' artifact '{art.filename}' is missing a pinned SHA-256 checksum."
                 )
 
-        loop = asyncio.get_running_loop()
+        try:
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
 
         with self._lock:
             for existing in self._jobs.values():
@@ -296,15 +300,23 @@ class ModelManager:
             job.status = "completed"
             job.finished_at = time.time()
 
-        task = loop.create_task(_runner())
-        with self._lock:
-            self._tasks.add(task)
-
-        def _cleanup_task(done_task: asyncio.Task[Any]) -> None:
+        if loop is not None:
+            task = loop.create_task(_runner())
             with self._lock:
-                self._tasks.discard(done_task)
+                self._tasks.add(task)
 
-        task.add_done_callback(_cleanup_task)
+            def _cleanup_task(done_task: asyncio.Task[Any]) -> None:
+                with self._lock:
+                    self._tasks.discard(done_task)
+
+            task.add_done_callback(_cleanup_task)
+        else:
+            thread = threading.Thread(
+                target=lambda: asyncio.run(_runner()),
+                name=f"citta-download-{model_id}",
+                daemon=True,
+            )
+            thread.start()
         return job
 
     def validate_custom_download_request(
@@ -335,21 +347,56 @@ class ModelManager:
     def delete_model(self, model_id: str) -> bool:
         if model_id not in CATALOG_BY_ID:
             raise ModelSecurityError(f"Unknown model id '{model_id}'.")
-        target = self.model_dir(CATALOG_BY_ID[model_id])
+        model = CATALOG_BY_ID[model_id]
+        target = self.model_dir(model)
         if target.exists():
             shutil.rmtree(target)
+            if model.stage == "llm":
+                marker = self.models_dir / ACTIVE_LLM_MARKER
+                if marker.is_file():
+                    try:
+                        current = marker.read_text(encoding="utf-8").strip()
+                        if current.startswith(f"llm/{model.id}/"):
+                            marker.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             return True
         return False
+
+    def persist_active_llm(self, model_id: str) -> str:
+        """Persist the selected catalog LLM relative path into `models/llm/.active_model` for restart autoload."""
+        if model_id not in CATALOG_BY_ID or CATALOG_BY_ID[model_id].stage != "llm":
+            raise ModelSecurityError(f"'{model_id}' is not a valid catalog LLM model.")
+        model = CATALOG_BY_ID[model_id]
+        if not model.artifacts:
+            raise ModelSecurityError(f"Catalog LLM '{model_id}' has no GGUF artifact configured.")
+        gguf_name = model.artifacts[0].filename
+        self.resolve_safe_path("llm", model.id, gguf_name)
+        rel_path = f"llm/{model.id}/{gguf_name}"
+        marker = self.resolve_safe_path("llm", ".active_model")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        tmp = marker.with_name(f".active_model.tmp.{uuid.uuid4().hex[:6]}")
+        tmp.write_text(f"{rel_path}\n", encoding="utf-8")
+        tmp.replace(marker)
+        return rel_path
+
+    async def get_llm_supervisor_health(self) -> dict[str, Any]:
+        """Query `citta-llm` supervisor health and running model state over the internal network."""
+        if not self.llm_supervisor_url:
+            return {"ok": False, "reason": "llm_supervisor_url not configured"}
+        headers: dict[str, str] = {}
+        if self.llm_supervisor_secret:
+            headers["X-Citta-Supervisor-Secret"] = self.llm_supervisor_secret
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, trust_env=False) as client:
+            resp = await client.get(f"{self.llm_supervisor_url}/internal/health", headers=headers)
+            resp.raise_for_status()
+            return resp.json()
 
     async def reload_llm_supervisor(self, model_id: str) -> dict[str, Any]:
         """Request zero-docker.sock `citta-llm` supervisor to switch active GGUF over private network."""
         if not self.llm_supervisor_url:
             return {"ok": False, "reason": "llm_supervisor_url not configured"}
-        if model_id not in CATALOG_BY_ID or CATALOG_BY_ID[model_id].stage != "llm":
-            raise ModelSecurityError(f"'{model_id}' is not a valid catalog LLM model.")
-        model = CATALOG_BY_ID[model_id]
-        gguf_name = model.artifacts[0].filename
-        rel_path = f"llm/{model.id}/{gguf_name}"
+        rel_path = self.persist_active_llm(model_id)
         headers = {"Content-Type": "application/json"}
         if self.llm_supervisor_secret:
             headers["X-Citta-Supervisor-Secret"] = self.llm_supervisor_secret
