@@ -6,7 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile.llm
       args:
-        LLAMA_BASE_IMAGE: ghcr.io/ggml-org/llama.cpp:server-cuda
+        LLAMA_BASE_IMAGE: "${CITTA_LLAMA_CUDA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda-b8882}"
     deploy:
       resources:
         reservations:
