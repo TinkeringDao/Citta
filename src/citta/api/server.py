@@ -1077,8 +1077,10 @@ def create_app(
                         stream_bookmarked = False
                         await ws.send_json({"flushed": True, **res.to_dict()})
                     elif ctrl is not None and ctrl.get("type") == "button_event":
-                        stream_bookmarked = True
-                        await ws.send_json({"ack_button_event": ctrl.get("event_code", 0)})
+                        ev_code = int(ctrl.get("event_code", 0) or 0)
+                        if ev_code in (1, 2):
+                            stream_bookmarked = True
+                        await ws.send_json({"ack_button_event": ev_code, "bookmarked": ev_code in (1, 2)})
                     elif ctrl is not None and ctrl.get("type") == "telemetry":
                         await ws.send_json({"ack_telemetry": True, "ts": int(time.time())})
         except WebSocketDisconnect:
