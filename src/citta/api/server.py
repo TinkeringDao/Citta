@@ -667,14 +667,14 @@ def create_app(
         )
         created_memories = []
         for m in ext.memories:
-            mem = store.add_memory(
+            mem, embedding = store.add_memory_with_embedding(
                 content=m["content"],
                 category=m.get("category", "fact"),
                 speaker=req.speaker,
                 episode_id=ep["id"],
             )
             created_memories.append(mem)
-            await backend_registry.sync_memory_all(cfg, mem)
+            await backend_registry.sync_memory_all(cfg, mem, embedding=embedding)
         created_todos = [
             store.add_todo(
                 title=t["title"],
@@ -717,8 +717,12 @@ def create_app(
         _principal: DevicePrincipal = Depends(require_principal),
     ):
         cfg = settings_store.get()
-        mem = store.add_memory(content=req.content, category=req.category, speaker=req.speaker)
-        sync_results = await backend_registry.sync_memory_all(cfg, mem)
+        mem, embedding = store.add_memory_with_embedding(
+            content=req.content,
+            category=req.category,
+            speaker=req.speaker,
+        )
+        sync_results = await backend_registry.sync_memory_all(cfg, mem, embedding=embedding)
         return {"memory": mem, "sync": sync_results}
 
     @app.get("/v1/memories")
