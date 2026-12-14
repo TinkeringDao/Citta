@@ -265,7 +265,7 @@ class CittaStore:
     # ------------------------------------------------------------------
     # Memories & Hybrid 4-Way RRF Search
     # ------------------------------------------------------------------
-    def add_memory(
+    def add_memory_with_embedding(
         self,
         *,
         content: str,
@@ -274,7 +274,8 @@ class CittaStore:
         episode_id: str | None = None,
         confidence: float = 1.0,
         memory_id: str | None = None,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], list[float]]:
+        """Persist a memory and return `(memory_dict, embedding_floats)` using a single embedding pass."""
         clean = (content or "").strip()
         if not clean:
             raise ValueError("Memory content cannot be empty.")
@@ -307,7 +308,7 @@ class CittaStore:
                     )
                 except sqlite3.OperationalError:
                     pass
-        return {
+        mem = {
             "id": mid,
             "episode_id": episode_id,
             "created_at_utc": created,
@@ -317,6 +318,27 @@ class CittaStore:
             "confidence": confidence,
             "invalid_at_utc": None,
         }
+        return mem, [float(x) for x in vec]
+
+    def add_memory(
+        self,
+        *,
+        content: str,
+        category: str = "fact",
+        speaker: str = "Owner",
+        episode_id: str | None = None,
+        confidence: float = 1.0,
+        memory_id: str | None = None,
+    ) -> dict[str, Any]:
+        mem, _ = self.add_memory_with_embedding(
+            content=content,
+            category=category,
+            speaker=speaker,
+            episode_id=episode_id,
+            confidence=confidence,
+            memory_id=memory_id,
+        )
+        return mem
 
     def invalidate_memory(self, memory_id: str) -> bool:
         with self._lock, self._connect() as conn:
