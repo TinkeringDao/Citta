@@ -545,3 +545,117 @@ def test_audio_ingest_voiceprint_enroll_and_ws_assembler(tmp_path: Path) -> None
             assert flushed is not None
             assert flushed["status"] == "processed"
             assert flushed["episode"] is not None
+
+
+def test_citta_per_utterance_codeswitch_and_indictrans2_loop_guard():
+    """Verify per-utterance EN+Indic routing and 3-token IndicTrans2 loop termination."""
+    from citta.audio.asr_router import (
+        AsrRouter,
+        IndicTrans2Translator,
+        dedupe_repeated_sentences,
+    )
+    from citta.config import NodeSettings
+
+    chunk_en = np.full(16000 * 2, 0.25, dtype=np.float32)
+    chunk_ml = np.full(16000 * 2, -0.25, dtype=np.float32)
+
+    class _Stream:
+        def __init__(self) -> None:
+            self.result = type("R", (), {"text": "", "lang": "en", "confidence": 0.94})()
+
+        def accept_waveform(self, sr: int, samples: np.ndarray) -> None:
+            pass
+
+    class _PK:
+        calls = 0
+
+        def create_stream(self) -> _Stream:
+            return _Stream()
+
+        def decode_stream(self, s: _Stream) -> None:
+            self.calls += 1
+            s.result.text = "We should check the hardware specs."
+
+    class _IC:
+        calls = 0
+
+        def create_stream(self) -> _Stream:
+            return _Stream()
+
+        def decode_stream(self, s: _Stream) -> None:
+            self.calls += 1
+            s.result.text = "ഇത് വളരെ നല്ലതാണ്"
+
+    pk = _PK()
+    ic = _IC()
+    router = AsrRouter(
+        settings=NodeSettings(languages=["en", "ml"], indic_language="ml"),
+        parakeet_recognizer=pk,
+        indic_recognizer=ic,
+        language_detector=lambda pcm: ("en", 0.95) if float(np.mean(pcm)) > 0 else ("ml", 0.93),
+        text_translator=lambda txt, lang: "This is very good." if lang == "ml" else None,
+    )
+    seg = router.transcribe_segment(
+        np.concatenate([chunk_en, chunk_ml]),
+        start_utc=1700000000,
+        end_utc=1700000004,
+        speaker="User",
+        speech_chunks=[chunk_en, chunk_ml],
+    )
+    assert pk.calls == 1 and ic.calls == 1
+    assert seg.engine == "dual-codeswitch"
+    assert "hardware specs" in seg.text and "വളരെ നല്ലതാണ്" in seg.text
+    assert seg.english_reading is not None
+    assert "hardware specs" in seg.english_reading and "very good" in seg.english_reading
+
+    # 3-token repetition loop stop + comma dedupe
+    class _Out:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    class _Enc:
+        def run(self, _o, _f):
+            return [np.zeros((1, 4, 8), dtype=np.float32)]
+
+    class _Dec:
+        def get_outputs(self):
+            return [_Out("logits")]
+
+        def run(self, _o, _f):
+            lg = np.zeros((1, 1, 10), dtype=np.float32)
+            lg[0, 0, 4] = 10.0
+            return [lg]
+
+    class _DecPast:
+        seq = [5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6, 4]
+        idx = 0
+
+        def get_inputs(self):
+            return []
+
+        def get_outputs(self):
+            return [_Out("logits")]
+
+        def run(self, _o, _f):
+            tok = self.seq[self.idx % len(self.seq)]
+            self.idx += 1
+            lg = np.zeros((1, 1, 10), dtype=np.float32)
+            lg[0, 0, tok] = 10.0
+            return [lg]
+
+    class _Sp:
+        def encode(self, _s, out_type=str):
+            return ["▁test", "▁line"]
+
+    tr = IndicTrans2Translator(
+        encoder_sess=_Enc(),
+        decoder_sess=_Dec(),
+        decoder_past_sess=_DecPast(),
+        sp_src=_Sp(),
+        src_dict={"<unk>": 3, "</s>": 2, "mal_Mlym": 8, "eng_Latn": 9, "▁test": 4, "▁line": 5},
+        tgt_id_to_tok={4: "▁red", 5: "▁box", 6: ","},
+    )
+    out = tr.translate("ഇത് വളരെ നല്ലതാണ്", source_lang="ml", max_new_tokens=50)
+    assert out is not None and out.lower().count("red box") <= 3
+    assert dedupe_repeated_sentences("red box, red box, red box, red box").lower().count("red box") == 1
+

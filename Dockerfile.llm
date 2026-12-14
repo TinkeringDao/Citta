@@ -1,14 +1,19 @@
-ARG LLAMA_BASE_IMAGE=ghcr.io/ggml-org/llama.cpp:server
+ARG LLAMA_BASE_IMAGE=ghcr.io/ggml-org/llama.cpp:server-b8882
 
 FROM ${LLAMA_BASE_IMAGE} AS llama_bin
+RUN mkdir -p /opt/llama \
+    && cp -a /app/. /opt/llama/ \
+    && if [ -d /usr/local/cuda/lib64 ]; then cp -a /usr/local/cuda/lib64/lib*.so* /opt/llama/; fi
 
-FROM python:3.12-slim AS runtime
+FROM python:3.13-slim-trixie AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    PATH="/opt/llama:$PATH" \
     CITTA_MODELS_DIR="/data/models" \
-    CITTA_LLM_SUPERVISOR_PORT="8096"
+    CITTA_LLM_SUPERVISOR_PORT="8096" \
+    CITTA_LLM_AUTOLOAD="true"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -19,9 +24,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && mkdir -p /data/models \
     && chown -R 10001:10001 /data
 
-COPY --from=llama_bin /app/llama-server /usr/local/bin/llama-server
-COPY --from=llama_bin /app/*.so* /usr/local/lib/
-RUN ldconfig
+COPY --from=llama_bin /opt/llama/ /opt/llama/
+RUN echo "/opt/llama" > /etc/ld.so.conf.d/llama.conf \
+    && ldconfig \
+    && ln -sf /opt/llama/llama-server /usr/local/bin/llama-server
 
 WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./

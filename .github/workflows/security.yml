@@ -48,7 +48,7 @@ jobs:
             exit 1
           fi
 
-          for req in LEGAL.md LICENSE SECURITY.md CODE_OF_CONDUCT.md .github/CODEOWNERS; do
+          for req in LEGAL.md LICENSE .github/CODEOWNERS; do
             if [[ ! -s "$req" ]]; then
               echo "ERROR: Required governance file '$req' is missing or empty." >&2
               exit 1

@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import logging
 import re
 import shutil
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 MAX_MODEL_REDIRECTS = 5
+ACTIVE_LLM_MARKER = Path("llm") / ".active_model"
 
 
 def is_valid_sha256(digest: str) -> bool:
@@ -87,6 +89,7 @@ class ModelManager:
         self.llm_supervisor_url = llm_supervisor_url.rstrip("/")
         self.llm_supervisor_secret = llm_supervisor_secret
         self._jobs: dict[str, DownloadJob] = {}
+        self._tasks: set[asyncio.Task[Any]] = set()
         self._lock = threading.Lock()
 
     def resolve_safe_path(self, *parts: str) -> Path:
@@ -232,6 +235,7 @@ class ModelManager:
         model_id: str,
         *,
         indic_lang: str = "",
+        on_complete: Callable[[CatalogModel], Awaitable[Any] | Any] | None = None,
     ) -> DownloadJob:
         del indic_lang
         if model_id not in CATALOG_BY_ID:
@@ -248,20 +252,29 @@ class ModelManager:
                     f"Model '{model_id}' artifact '{art.filename}' is missing a pinned SHA-256 checksum."
                 )
 
-        job = DownloadJob(
-            job_id=f"dl_{uuid.uuid4().hex[:10]}",
-            model_id=model_id,
-            status="queued",
-            started_at=time.time(),
-        )
+        try:
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
         with self._lock:
+            for existing in self._jobs.values():
+                if existing.model_id == model_id and existing.status in ("queued", "downloading", "verifying"):
+                    return existing
+            job = DownloadJob(
+                job_id=f"dl_{uuid.uuid4().hex[:10]}",
+                model_id=model_id,
+                status="queued",
+                started_at=time.time(),
+            )
             self._jobs[job.job_id] = job
 
         async def _runner() -> None:
-            job.status = "downloading"
-            dest = self.model_dir(model)
-            dest.mkdir(parents=True, exist_ok=True)
+            with self._lock:
+                job.status = "downloading"
             try:
+                dest = self.model_dir(model)
+                dest.mkdir(parents=True, exist_ok=True)
                 for art in artifacts:
                     await self.download_artifact(
                         art,
@@ -270,15 +283,59 @@ class ModelManager:
                         require_sha256=not self.allow_unpinned_models,
                         enforce_catalog_hosts=True,
                     )
-                job.status = "completed"
-                job.finished_at = time.time()
             except Exception as exc:
                 logger.warning("Model download %s failed: %s", model_id, exc)
-                job.status = "failed"
-                job.error = str(exc)
-                job.finished_at = time.time()
+                with self._lock:
+                    job.error = str(exc)
+                    job.finished_at = time.time()
+                    job.status = "failed"
+                return
 
-        asyncio.create_task(_runner())
+            if on_complete is not None:
+                try:
+                    result = on_complete(model)
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception as exc:
+                    logger.warning("Post-download reload for %s failed: %s", model_id, exc)
+
+            with self._lock:
+                job.finished_at = time.time()
+                job.status = "completed"
+
+        if loop is not None:
+            coro = _runner()
+            try:
+                task = loop.create_task(coro)
+            except Exception as exc:
+                coro.close()
+                with self._lock:
+                    job.error = str(exc)
+                    job.finished_at = time.time()
+                    job.status = "failed"
+                raise
+            with self._lock:
+                self._tasks.add(task)
+
+            def _cleanup_task(done_task: asyncio.Task[Any]) -> None:
+                with self._lock:
+                    self._tasks.discard(done_task)
+
+            task.add_done_callback(_cleanup_task)
+        else:
+            thread = threading.Thread(
+                target=lambda: asyncio.run(_runner()),
+                name=f"citta-download-{model_id}",
+                daemon=True,
+            )
+            try:
+                thread.start()
+            except Exception as exc:
+                with self._lock:
+                    job.error = str(exc)
+                    job.finished_at = time.time()
+                    job.status = "failed"
+                raise
         return job
 
     def validate_custom_download_request(
@@ -309,21 +366,63 @@ class ModelManager:
     def delete_model(self, model_id: str) -> bool:
         if model_id not in CATALOG_BY_ID:
             raise ModelSecurityError(f"Unknown model id '{model_id}'.")
-        target = self.model_dir(CATALOG_BY_ID[model_id])
+        model = CATALOG_BY_ID[model_id]
+        target = self.model_dir(model)
         if target.exists():
             shutil.rmtree(target)
+            if model.stage == "llm":
+                marker = self.models_dir / ACTIVE_LLM_MARKER
+                if not marker.is_symlink() and marker.is_file():
+                    try:
+                        resolved_marker = self.resolve_safe_path("llm", ".active_model")
+                        with resolved_marker.open("rb") as f:
+                            current = f.read(4096).decode("utf-8", errors="replace").strip()
+                        if current.startswith(f"llm/{model.id}/"):
+                            resolved_marker.unlink(missing_ok=True)
+                    except (OSError, ModelSecurityError):
+                        pass
             return True
         return False
+
+    def _catalog_llm_rel_path(self, model_id: str) -> str:
+        if model_id not in CATALOG_BY_ID or CATALOG_BY_ID[model_id].stage != "llm":
+            raise ModelSecurityError(f"'{model_id}' is not a valid catalog LLM model.")
+        model = CATALOG_BY_ID[model_id]
+        if not model.artifacts:
+            raise ModelSecurityError(f"Catalog LLM '{model_id}' has no GGUF artifact configured.")
+        gguf_name = model.artifacts[0].filename
+        self.resolve_safe_path("llm", model.id, gguf_name)
+        return f"llm/{model.id}/{gguf_name}"
+
+    def persist_active_llm(self, model_id: str) -> str:
+        """Persist the selected catalog LLM relative path into `models/llm/.active_model` for restart autoload."""
+        rel_path = self._catalog_llm_rel_path(model_id)
+        marker = self.resolve_safe_path("llm", ".active_model")
+        if marker.is_symlink():
+            raise ModelSecurityError("Refusing to write active LLM marker through a symlink.")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        tmp = marker.with_name(f".active_model.tmp.{uuid.uuid4().hex[:6]}")
+        tmp.write_text(f"{rel_path}\n", encoding="utf-8")
+        tmp.replace(marker)
+        return rel_path
+
+    async def get_llm_supervisor_health(self) -> dict[str, Any]:
+        """Query `citta-llm` supervisor health and running model state over the internal network."""
+        if not self.llm_supervisor_url:
+            return {"ok": False, "reason": "llm_supervisor_url not configured"}
+        headers: dict[str, str] = {}
+        if self.llm_supervisor_secret:
+            headers["X-Citta-Supervisor-Secret"] = self.llm_supervisor_secret
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, trust_env=False) as client:
+            resp = await client.get(f"{self.llm_supervisor_url}/internal/health", headers=headers)
+            resp.raise_for_status()
+            return resp.json()
 
     async def reload_llm_supervisor(self, model_id: str) -> dict[str, Any]:
         """Request zero-docker.sock `citta-llm` supervisor to switch active GGUF over private network."""
         if not self.llm_supervisor_url:
             return {"ok": False, "reason": "llm_supervisor_url not configured"}
-        if model_id not in CATALOG_BY_ID or CATALOG_BY_ID[model_id].stage != "llm":
-            raise ModelSecurityError(f"'{model_id}' is not a valid catalog LLM model.")
-        model = CATALOG_BY_ID[model_id]
-        gguf_name = model.artifacts[0].filename
-        rel_path = f"llm/{model.id}/{gguf_name}"
+        rel_path = self._catalog_llm_rel_path(model_id)
         headers = {"Content-Type": "application/json"}
         if self.llm_supervisor_secret:
             headers["X-Citta-Supervisor-Secret"] = self.llm_supervisor_secret
@@ -334,4 +433,9 @@ class ModelManager:
                 json={"model_relative_path": rel_path},
             )
             resp.raise_for_status()
-            return resp.json()
+            body = resp.json()
+        try:
+            self.persist_active_llm(model_id)
+        except Exception as exc:
+            logger.warning("Could not persist active LLM marker after reload of %s: %s", model_id, exc)
+        return body

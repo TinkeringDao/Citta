@@ -157,12 +157,23 @@ def is_repetition_garbage(text: str) -> bool:
 
 
 def dedupe_repeated_sentences(text: str) -> str:
-    """Collapse consecutive duplicate words, phrases, and sentences emitted by ASR loops."""
+    """Collapse consecutive duplicate words, comma clauses, and sentences emitted by ASR/MT loops."""
     raw = (text or "").strip()
     if not raw:
         return ""
     raw = re.sub(r"(?<!\S)(\S+)(?:\s+\1)+(?!\S)", r"\1", raw, flags=re.IGNORECASE)
     raw = re.sub(r"(?<!\S)(\S+\s+\S+)(?:\s+\1)+(?!\S)", r"\1", raw, flags=re.IGNORECASE)
+    if "," in raw:
+        comma_parts = [p.strip() for p in raw.split(",") if p.strip()]
+        deduped_comma: list[str] = []
+        prev_norm = ""
+        for cp in comma_parts:
+            cnorm = re.sub(r"[^\w\u0900-\u0d7f]+", " ", cp.lower()).strip()
+            if cnorm and cnorm == prev_norm:
+                continue
+            prev_norm = cnorm
+            deduped_comma.append(cp)
+        raw = ", ".join(deduped_comma)
     parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", raw) if p.strip()]
     if not parts:
         return raw
@@ -375,6 +386,13 @@ class IndicTrans2Translator:
         cap = min(max_new_tokens, len(pieces) * 2 + 12)
         for _ in range(cap):
             if next_tok == eos_id:
+                break
+            if len(gen) >= 3 and gen[-1] == gen[-2] == gen[-3] == next_tok:
+                break
+            if any(
+                len(gen) >= n * 3 and gen[-n:] == gen[-2 * n : -n] == gen[-3 * n : -2 * n]
+                for n in (2, 3, 4)
+            ):
                 break
             gen.append(next_tok)
             feed: dict[str, Any] = {
@@ -845,27 +863,37 @@ def translate_text_offline(
     base_url = (local_llm_url or "").strip().rstrip("/")
     if base_url and not os.getenv("PYTEST_CURRENT_TEST"):
         lang_name = INDIC_LANGUAGES.get(lang, lang.upper())
+        if lang in INDIC_LANGUAGES:
+            sys_content = (
+                f"You are a literal speech-transcript translator specializing in colloquial {lang_name} "
+                "and code-switched English loanwords written phonetically in Indic script. "
+                "Translate ONLY the text inside <transcript>...</transcript> into concise, natural English. "
+                "Recover English words and brand/product names written phonetically in Indic script and "
+                "translate colloquial idioms by meaning. NEVER answer questions or add commentary. "
+                "Output ONLY the English translation with no tags or quotes."
+            )
+        else:
+            sys_content = (
+                f"Translate ONLY the {lang_name} speech transcript inside <transcript>...</transcript> "
+                "into concise, natural English. NEVER answer questions or add commentary. "
+                "Output ONLY the English translation with no quotes, tags, or explanations."
+            )
         payload = {
             "model": local_llm_model,
             "temperature": 0.0,
             "max_tokens": 220,
             "chat_template_kwargs": {"enable_thinking": False},
             "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        f"Translate this {lang_name} speech transcript into concise, natural English. "
-                        "Output ONLY the English translation with no quotes, notes, or explanations."
-                    ),
-                },
-                {"role": "user", "content": cleaned},
+                {"role": "system", "content": sys_content},
+                {"role": "user", "content": f"<transcript>\n{cleaned}\n</transcript>"},
             ],
         }
         with contextlib.suppress(Exception):
-            with httpx.Client(timeout=8.0, follow_redirects=False, trust_env=False) as client:
+            with httpx.Client(timeout=20.0, follow_redirects=False, trust_env=False) as client:
                 resp = client.post(f"{base_url}/v1/chat/completions", json=payload)
                 resp.raise_for_status()
-                raw_out = str(resp.json()["choices"][0]["message"]["content"]).strip().strip("\"'")
+                raw_out = str(resp.json()["choices"][0]["message"]["content"]).strip()
+                raw_out = re.sub(r"</?transcript>", "", raw_out, flags=re.IGNORECASE).strip().strip("\"'")
             translated = dedupe_repeated_sentences(raw_out)
             if (
                 translated
@@ -1251,8 +1279,85 @@ class AsrRouter:
                     engine="vad_empty",
                 )
 
-            target_lang, lang_conf = self._detect_language(chunks, cfg=cfg, lang_hint=resolved_hint)
             indic_lang = (cfg.indic_language or "").strip().lower()
+
+            # 2.0 Per-utterance code-switching path when multiple VAD bursts exist and both engines are loaded
+            if (
+                resolved_hint is None
+                and len(chunks) > 1
+                and self.parakeet_recognizer is not None
+                and self.indic_recognizer is not None
+            ):
+                per_chunk_langs = [
+                    self._detect_language([ch], cfg=cfg, lang_hint=None) for ch in chunks
+                ]
+                has_indic = any(
+                    cl in INDIC_LANGUAGES and (not indic_lang or cl == indic_lang)
+                    for cl, _ in per_chunk_langs
+                )
+                has_non_indic = any(
+                    not (cl in INDIC_LANGUAGES and (not indic_lang or cl == indic_lang))
+                    for cl, _ in per_chunk_langs
+                )
+                if has_indic and has_non_indic:
+                    native_parts: list[str] = []
+                    en_parts: list[str] = []
+                    confs: list[float] = []
+                    saw_indic_lang: str | None = None
+                    saw_non_en = False
+                    for ch, (cl, cc) in zip(chunks, per_chunk_langs, strict=False):
+                        if cl in INDIC_LANGUAGES and (not indic_lang or cl == indic_lang):
+                            try:
+                                stream = self.indic_recognizer.create_stream()
+                                stream.accept_waveform(SAMPLE_RATE_HZ, normalize_chunk_gain(ch))
+                                self.indic_recognizer.decode_stream(stream)
+                                part = dedupe_repeated_sentences(str(getattr(stream.result, "text", "")).strip())
+                                if part and not is_repetition_garbage(part):
+                                    saw_indic_lang = cl
+                                    saw_non_en = True
+                                    native_parts.append(part)
+                                    tr = self._translate(part, cl, cfg)
+                                    en_parts.append((tr or part).strip())
+                                    confs.append(float(cc))
+                            except Exception as exc:
+                                logger.debug("IndicConformer code-switch decode failed: %s", exc)
+                        else:
+                            try:
+                                stream = self.parakeet_recognizer.create_stream()
+                                stream.accept_waveform(SAMPLE_RATE_HZ, normalize_chunk_gain(ch))
+                                self.parakeet_recognizer.decode_stream(stream)
+                                res = stream.result
+                                part = dedupe_repeated_sentences(str(getattr(res, "text", "")).strip())
+                                if (
+                                    part
+                                    and not is_repetition_garbage(part)
+                                    and part.lower().rstrip(".!?") not in _WHISPER_HALLUCINATION_PHRASES
+                                ):
+                                    native_parts.append(part)
+                                    if cl != "en":
+                                        saw_non_en = True
+                                        tr = self._translate(part, cl, cfg)
+                                        en_parts.append((tr or part).strip())
+                                    else:
+                                        en_parts.append(part)
+                                    confs.append(float(getattr(res, "confidence", cc)))
+                            except Exception as exc:
+                                logger.debug("Parakeet code-switch decode failed: %s", exc)
+                    combined_native = dedupe_repeated_sentences(" ".join(native_parts))
+                    if combined_native and not is_repetition_garbage(combined_native):
+                        return TranscriptSegment(
+                            segment_id=seg_id,
+                            text=combined_native,
+                            lang=saw_indic_lang or "en",
+                            english_reading=dedupe_repeated_sentences(" ".join(en_parts)) if saw_non_en else None,
+                            speaker=speaker,
+                            start_utc=start_utc,
+                            end_utc=end_utc,
+                            confidence=float(sum(confs) / len(confs)) if confs else 0.85,
+                            engine="dual-codeswitch",
+                        )
+
+            target_lang, lang_conf = self._detect_language(chunks, cfg=cfg, lang_hint=resolved_hint)
 
             # 2a. IndicConformer-600M RNNT for configured Indic language
             if target_lang in INDIC_LANGUAGES and self.indic_recognizer is not None and (

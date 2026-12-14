@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import json
@@ -40,7 +41,7 @@ from citta.memory import (
     MemoryBackendRegistry,
     handle_mcp_request,
 )
-from citta.models import CATALOG_BY_ID, PRESETS_BY_ID, ModelManager, ModelSecurityError
+from citta.models import CATALOG_BY_ID, PRESETS_BY_ID, CatalogModel, ModelManager, ModelSecurityError
 from citta.protocol.packet_assembler import AssembledOpusFrame, OmiPacketAssembler
 from citta.protocol.ring_custody import RING_RECORD_BYTES, unpack_ring_record
 from citta.security import (
@@ -192,9 +193,43 @@ def create_app(
     mdns_announcer: MdnsAnnouncer | None = None
     bootstrap_challenge_holder: dict[str, Any] = {"challenge": None}
 
+    def _persist_installed_local_llm(model_id: str) -> None:
+        if model_id in CATALOG_BY_ID and CATALOG_BY_ID[model_id].stage == "llm":
+            llm_model = CATALOG_BY_ID[model_id]
+            if llm_model.artifacts and model_manager.is_installed(llm_model):
+                try:
+                    model_manager.persist_active_llm(model_id)
+                except Exception as exc:
+                    logger.warning("Could not persist active LLM marker for %s: %s", model_id, exc)
+
+    async def _sync_local_llm_on_boot(model_id: str) -> None:
+        if not runtime_paths.llm_supervisor_url:
+            return
+        model = CATALOG_BY_ID.get(model_id)
+        if model is None or model.stage != "llm" or not model.artifacts:
+            return
+        expected_rel = f"llm/{model_id}/{model.artifacts[0].filename}"
+        for attempt in range(3):
+            cfg = settings_store.get()
+            if cfg.llm_mode != "local" or cfg.llm_model_id != model_id or not model_manager.is_installed(model):
+                return
+            try:
+                health = await model_manager.get_llm_supervisor_health()
+                if health.get("llama_running") and health.get("active_model") == expected_rel:
+                    return
+                await model_manager.reload_llm_supervisor(model_id)
+                logger.info("Synchronized local LLM %s with citta-llm supervisor on boot", model_id)
+                return
+            except Exception as exc:
+                if attempt < 2:
+                    await asyncio.sleep(2.0)
+                else:
+                    logger.warning("Could not sync local LLM %s with citta-llm on boot: %s", model_id, exc)
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         nonlocal mdns_announcer
+        boot_sync_task: asyncio.Task[Any] | None = None
         challenge = security.ensure_bootstrap_pairing(
             lan_url=runtime_paths.lan_url,
             tailscale_url=runtime_paths.tailscale_url,
@@ -210,8 +245,18 @@ def create_app(
                 challenge.qr_uri,
                 security.pairing_ttl_seconds,
             )
+        node_cfg = settings_store.get()
+        boot_llm_id = ""
+        if (
+            node_cfg.llm_mode == "local"
+            and node_cfg.llm_model_id in CATALOG_BY_ID
+            and CATALOG_BY_ID[node_cfg.llm_model_id].stage == "llm"
+            and CATALOG_BY_ID[node_cfg.llm_model_id].artifacts
+            and model_manager.is_installed(CATALOG_BY_ID[node_cfg.llm_model_id])
+        ):
+            _persist_installed_local_llm(node_cfg.llm_model_id)
+            boot_llm_id = node_cfg.llm_model_id
         if enable_mdns:
-            node_cfg = settings_store.get()
             mdns_announcer = MdnsAnnouncer(
                 node_name=node_cfg.node_name,
                 port=int(os.getenv("CITTA_PORT", "8000")),
@@ -219,8 +264,16 @@ def create_app(
             )
             mdns_announcer.start()
         try:
+            if boot_llm_id and runtime_paths.llm_supervisor_url:
+                boot_sync_task = asyncio.create_task(_sync_local_llm_on_boot(boot_llm_id))
             yield
         finally:
+            if boot_sync_task is not None and not boot_sync_task.done():
+                boot_sync_task.cancel()
+                try:
+                    await boot_sync_task
+                except asyncio.CancelledError:
+                    pass
             if mdns_announcer is not None:
                 mdns_announcer.stop()
 
@@ -409,17 +462,30 @@ def create_app(
             settings_store.update(patch, resolve_dns=resolve_egress_dns)
         except (ValueError, EgressBlockedError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        updated = settings_store.get()
+        if updated.llm_mode == "local" and ("llm_model_id" in patch or "llm_mode" in patch):
+            _persist_installed_local_llm(updated.llm_model_id)
         return {"settings": settings_store.get_redacted()}
 
     # ------------------------------------------------------------------
     # Model Catalog, Hardware Presets, Downloads & Zero-Docker-Sock Reload
     # ------------------------------------------------------------------
+    async def _reload_downloaded_model(model: CatalogModel) -> None:
+        if model.stage == "embedding":
+            await asyncio.to_thread(embedder.try_load, model_manager.model_dir(model))
+        elif model.stage in ("asr", "indic_asr", "translation", "voiceprint"):
+            await asyncio.to_thread(audio_pipeline.reload_models)
+        elif model.stage == "llm" and settings_store.get().llm_model_id == model.id:
+            _persist_installed_local_llm(model.id)
+            if runtime_paths.llm_supervisor_url:
+                await model_manager.reload_llm_supervisor(model.id)
+
     @app.get("/v1/models/catalog")
     def models_catalog(_principal: DevicePrincipal = Depends(require_principal)):
         return model_manager.list_catalog()
 
     @app.post("/v1/models/preset")
-    def apply_preset(
+    async def apply_preset(
         req: PresetApplyRequest,
         _principal: DevicePrincipal = Depends(require_scope("admin")),
     ):
@@ -445,21 +511,36 @@ def create_app(
             elif m.stage == "llm":
                 patch["llm_model_id"] = mid
         settings_store.update(patch, resolve_dns=resolve_egress_dns)
+        if preset.llm_mode == "local" and "llm_model_id" in patch:
+            _persist_installed_local_llm(str(patch["llm_model_id"]))
         jobs = []
         if req.start_downloads:
-            for mid in preset.models:
-                m = CATALOG_BY_ID[mid]
-                if m.artifacts and not model_manager.is_installed(m, indic_lang=req.indic_language):
-                    jobs.append(model_manager.start_catalog_download(mid, indic_lang=req.indic_language).to_dict())
+            try:
+                for mid in preset.models:
+                    m = CATALOG_BY_ID[mid]
+                    if m.artifacts and not model_manager.is_installed(m, indic_lang=req.indic_language):
+                        jobs.append(
+                            model_manager.start_catalog_download(
+                                mid,
+                                indic_lang=req.indic_language,
+                                on_complete=_reload_downloaded_model,
+                            ).to_dict()
+                        )
+            except (ModelSecurityError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"preset": preset.to_dict(), "settings": settings_store.get_redacted(), "jobs": jobs}
 
     @app.post("/v1/models/download")
-    def download_model(
+    async def download_model(
         req: ModelDownloadRequest,
         _principal: DevicePrincipal = Depends(require_scope("admin")),
     ):
         try:
-            job = model_manager.start_catalog_download(req.model_id, indic_lang=req.indic_language)
+            job = model_manager.start_catalog_download(
+                req.model_id,
+                indic_lang=req.indic_language,
+                on_complete=_reload_downloaded_model,
+            )
         except (ModelSecurityError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"job": job.to_dict()}
@@ -498,11 +579,13 @@ def create_app(
             reload_info["embedding_backend"] = embedder.backend_name
         elif model.stage in ("asr", "indic_asr", "translation", "voiceprint"):
             reload_info["audio"] = audio_pipeline.reload_models()
-        elif model.stage == "llm" and runtime_paths.llm_supervisor_url:
-            try:
-                reload_info["supervisor"] = await model_manager.reload_llm_supervisor(model.id)
-            except Exception as exc:
-                reload_info["supervisor"] = {"ok": False, "error": str(exc)}
+        elif model.stage == "llm":
+            _persist_installed_local_llm(model.id)
+            if runtime_paths.llm_supervisor_url:
+                try:
+                    reload_info["supervisor"] = await model_manager.reload_llm_supervisor(model.id)
+                except Exception as exc:
+                    reload_info["supervisor"] = {"ok": False, "error": str(exc)}
         return {"activated": model.id, "stage": model.stage, "reload": reload_info}
 
     @app.delete("/v1/models/{model_id}")
@@ -584,14 +667,14 @@ def create_app(
         )
         created_memories = []
         for m in ext.memories:
-            mem = store.add_memory(
+            mem, embedding = store.add_memory_with_embedding(
                 content=m["content"],
                 category=m.get("category", "fact"),
                 speaker=req.speaker,
                 episode_id=ep["id"],
             )
             created_memories.append(mem)
-            await backend_registry.sync_memory_all(cfg, mem)
+            await backend_registry.sync_memory_all(cfg, mem, embedding=embedding)
         created_todos = [
             store.add_todo(
                 title=t["title"],
@@ -634,8 +717,12 @@ def create_app(
         _principal: DevicePrincipal = Depends(require_principal),
     ):
         cfg = settings_store.get()
-        mem = store.add_memory(content=req.content, category=req.category, speaker=req.speaker)
-        sync_results = await backend_registry.sync_memory_all(cfg, mem)
+        mem, embedding = store.add_memory_with_embedding(
+            content=req.content,
+            category=req.category,
+            speaker=req.speaker,
+        )
+        sync_results = await backend_registry.sync_memory_all(cfg, mem, embedding=embedding)
         return {"memory": mem, "sync": sync_results}
 
     @app.get("/v1/memories")
@@ -784,6 +871,11 @@ def create_app(
 
         if eff_end_seq < eff_start_seq:
             raise HTTPException(status_code=400, detail="end_seq must be greater than or equal to start_seq.")
+        if (eff_end_seq - eff_start_seq) > 10_000:
+            raise HTTPException(
+                status_code=400,
+                detail="Ring batch sequence span exceeds maximum allowed range (10000).",
+            )
 
         opus_frames: list[bytes] = []
         button_markers: list[int] = []
@@ -989,8 +1081,10 @@ def create_app(
                         stream_bookmarked = False
                         await ws.send_json({"flushed": True, **res.to_dict()})
                     elif ctrl is not None and ctrl.get("type") == "button_event":
-                        stream_bookmarked = True
-                        await ws.send_json({"ack_button_event": ctrl.get("event_code", 0)})
+                        ev_code = int(ctrl.get("event_code", 0) or 0)
+                        if ev_code in (1, 2):
+                            stream_bookmarked = True
+                        await ws.send_json({"ack_button_event": ev_code, "bookmarked": ev_code in (1, 2)})
                     elif ctrl is not None and ctrl.get("type") == "telemetry":
                         await ws.send_json({"ack_telemetry": True, "ts": int(time.time())})
         except WebSocketDisconnect:
@@ -1113,7 +1207,7 @@ def main() -> None:
     port = int(os.getenv("CITTA_PORT", "8000"))
     enable_mdns = os.getenv("CITTA_ENABLE_MDNS", "true").strip().lower() in {"1", "true", "yes"}
     app = create_app(enable_mdns=enable_mdns)
-    uvicorn.run(app, host=host, port=port, server_header=False)
+    uvicorn.run(app, host=host, port=port, server_header=False, proxy_headers=False)
 
 
 if __name__ == "__main__":
