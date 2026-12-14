@@ -239,14 +239,14 @@ class AudioPipeline:
 
         created_memories: list[dict[str, Any]] = []
         for m in ext.memories:
-            mem = self.store.add_memory(
+            mem, embedding = self.store.add_memory_with_embedding(
                 content=m["content"],
                 category=m.get("category", "fact"),
                 speaker=speaker,
                 episode_id=ep["id"],
             )
             created_memories.append(mem)
-            await self.backend_registry.sync_memory_all(cfg, mem)
+            await self.backend_registry.sync_memory_all(cfg, mem, embedding=embedding)
 
         created_todos = [
             self.store.add_todo(

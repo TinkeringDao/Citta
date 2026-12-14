@@ -6,9 +6,11 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Protocol
+from urllib.parse import quote
 
 import httpx
 
@@ -23,7 +25,9 @@ class MemoryBackend(Protocol):
 
     async def health(self) -> dict[str, Any]: ...
 
-    async def sync_memory(self, memory: dict[str, Any], embedding: list[float] | None = None) -> dict[str, Any]: ...
+    async def sync_memory(
+        self, memory: dict[str, Any], embedding: Sequence[float] | None = None
+    ) -> dict[str, Any]: ...
 
     async def sync_episode(self, episode: dict[str, Any]) -> dict[str, Any]: ...
 
@@ -78,7 +82,7 @@ class HindsightBackend:
         )
         return {"backend": self.name, "ok": 200 <= resp.status_code < 300, "status_code": resp.status_code}
 
-    async def sync_memory(self, memory: dict[str, Any], embedding: list[float] | None = None) -> dict[str, Any]:
+    async def sync_memory(self, memory: dict[str, Any], embedding: Sequence[float] | None = None) -> dict[str, Any]:
         del embedding
         payload = {
             "items": [
@@ -139,7 +143,7 @@ class QdrantBackend:
             allow_private=allow_private_egress,
             resolve_dns=False,
         ).rstrip("/")
-        self.collection = (collection or "citta_memories").strip()
+        self.collection = (collection or "").strip() or "citta_memories"
         self.api_key = api_key.strip()
         self.allow_private_egress = allow_private_egress
         self.timeout = timeout
@@ -153,27 +157,65 @@ class QdrantBackend:
             h["api-key"] = self.api_key
         return h
 
-    async def health(self) -> dict[str, Any]:
-        resp = await safe_egress_request(
-            "GET",
-            f"{self.base_url}/collections/{self.collection}",
-            allow_private=self.allow_private_egress,
-            max_redirects=0,
-            headers=self._headers(),
-            timeout=self.timeout,
-            client=self._client,
-            resolve_dns=self._resolve_dns,
-            resolver=self._resolver,
-        )
-        return {"backend": self.name, "ok": resp.status_code in (200, 404), "status_code": resp.status_code}
+    def _collection_url(self) -> str:
+        return f"{self.base_url}/collections/{quote(self.collection, safe='')}"
 
-    async def sync_memory(self, memory: dict[str, Any], embedding: list[float] | None = None) -> dict[str, Any]:
+    async def _request(self, method: str, url: str, *, json: dict[str, Any] | None = None) -> httpx.Response:
+        kwargs: dict[str, Any] = {
+            "allow_private": self.allow_private_egress,
+            "max_redirects": 0,
+            "headers": self._headers(),
+            "timeout": self.timeout,
+            "client": self._client,
+            "resolve_dns": self._resolve_dns,
+            "resolver": self._resolver,
+        }
+        if json is not None:
+            kwargs["json"] = json
+        return await safe_egress_request(method, url, **kwargs)
+
+    async def health(self) -> dict[str, Any]:
+        resp = await self._request("GET", self._collection_url())
+        ok = 200 <= resp.status_code < 300
+        result: dict[str, Any] = {"backend": self.name, "ok": ok, "status_code": resp.status_code}
+        if resp.status_code == 404:
+            result["error"] = f"Collection '{self.collection}' not found"
+        elif not ok:
+            result["error"] = f"Qdrant health check failed (HTTP {resp.status_code})"
+        return result
+
+    async def _ensure_collection(self, vector_size: int) -> httpx.Response:
+        return await self._request(
+            "PUT",
+            self._collection_url(),
+            json={"vectors": {"size": vector_size, "distance": "Cosine"}},
+        )
+
+    @staticmethod
+    def _coerce_vector(embedding: Sequence[float] | None) -> list[float] | None:
+        if embedding is None:
+            return None
+        try:
+            vector = [float(x) for x in embedding]
+        except (TypeError, ValueError):
+            return None
+        if not vector or not all(math.isfinite(v) for v in vector):
+            return None
+        return vector
+
+    async def sync_memory(self, memory: dict[str, Any], embedding: Sequence[float] | None = None) -> dict[str, Any]:
+        vector = self._coerce_vector(embedding)
+        if vector is None:
+            msg = f"Missing or invalid non-empty finite embedding vector for Qdrant collection '{self.collection}'"
+            logger.warning("Qdrant sync skipped: %s", msg)
+            return {"backend": self.name, "ok": False, "error": msg}
+
         point_id = int(hashlib.sha256(memory["id"].encode("utf-8")).hexdigest()[:15], 16)
         payload = {
             "points": [
                 {
                     "id": point_id,
-                    "vector": embedding or [0.0] * 384,
+                    "vector": vector,
                     "payload": {
                         "memory_id": memory["id"],
                         "content": memory["content"],
@@ -184,19 +226,28 @@ class QdrantBackend:
                 }
             ]
         }
-        resp = await safe_egress_request(
-            "PUT",
-            f"{self.base_url}/collections/{self.collection}/points?wait=false",
-            allow_private=self.allow_private_egress,
-            max_redirects=0,
-            headers=self._headers(),
-            json=payload,
-            timeout=self.timeout,
-            client=self._client,
-            resolve_dns=self._resolve_dns,
-            resolver=self._resolver,
-        )
-        return {"backend": self.name, "ok": 200 <= resp.status_code < 300, "status_code": resp.status_code}
+        points_url = f"{self._collection_url()}/points?wait=false"
+        resp = await self._request("PUT", points_url, json=payload)
+        if resp.status_code == 404:
+            create_resp = await self._ensure_collection(len(vector))
+            if not (200 <= create_resp.status_code < 300 or create_resp.status_code == 409):
+                msg = f"Failed to create Qdrant collection '{self.collection}' (HTTP {create_resp.status_code})"
+                logger.warning("Qdrant sync failed: %s", msg)
+                return {
+                    "backend": self.name,
+                    "ok": False,
+                    "status_code": create_resp.status_code,
+                    "error": msg,
+                }
+            resp = await self._request("PUT", points_url, json=payload)
+
+        ok = 200 <= resp.status_code < 300
+        result: dict[str, Any] = {"backend": self.name, "ok": ok, "status_code": resp.status_code}
+        if not ok:
+            msg = f"Qdrant upsert to collection '{self.collection}' failed (HTTP {resp.status_code})"
+            logger.warning("%s", msg)
+            result["error"] = msg
+        return result
 
     async def sync_episode(self, episode: dict[str, Any]) -> dict[str, Any]:
         del episode
@@ -261,7 +312,7 @@ class SignedWebhookBackend:
     async def health(self) -> dict[str, Any]:
         return await self._post_event("citta.ping", {"ok": True})
 
-    async def sync_memory(self, memory: dict[str, Any], embedding: list[float] | None = None) -> dict[str, Any]:
+    async def sync_memory(self, memory: dict[str, Any], embedding: Sequence[float] | None = None) -> dict[str, Any]:
         del embedding
         return await self._post_event("memory.created", memory)
 
@@ -309,12 +360,19 @@ class MemoryBackendRegistry:
         self,
         settings: NodeSettings,
         memory: dict[str, Any],
-        embedding: list[float] | None = None,
+        embedding: Sequence[float] | None = None,
     ) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for backend in self.active_backends(settings):
             try:
-                results.append(await backend.sync_memory(memory, embedding=embedding))
+                res = await backend.sync_memory(memory, embedding=embedding)
+                if not res.get("ok") and not res.get("error"):
+                    logger.warning(
+                        "Memory sync to %s returned ok=False (status=%s)",
+                        backend.name,
+                        res.get("status_code"),
+                    )
+                results.append(res)
             except Exception as exc:
                 logger.warning("Memory sync to %s failed: %s", backend.name, exc)
                 results.append({"backend": backend.name, "ok": False, "error": str(exc)})
