@@ -199,6 +199,7 @@ class AudioPipeline:
 
         # 5. Grounded intelligence extraction (quarantined 'Listening' clips create zero todos/memories)
         english_reading = seg.english_reading or ""
+        accepted_tasks, rejected_tasks = self.store.get_task_feedback_examples()
         ext = await extract_with_llm(
             seg.text,
             settings=cfg,
@@ -206,6 +207,8 @@ class AudioPipeline:
             allow_private_egress=self.allow_private_egress,
             speaker=speaker,
             english_reading=english_reading,
+            accepted_tasks=accepted_tasks,
+            rejected_tasks=rejected_tasks,
         )
 
         # 6. Persist episode, memories, todos, waiting-on & sync external memory backends

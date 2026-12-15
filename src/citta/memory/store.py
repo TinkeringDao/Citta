@@ -528,6 +528,20 @@ class CittaStore:
             )
             return cur.rowcount > 0
 
+    def get_task_feedback_examples(self, *, limit: int = 8) -> tuple[list[str], list[str]]:
+        """Return recent `(accepted_done_titles, rejected_dismissed_titles)` for few-shot extraction steering."""
+        cap = max(1, min(int(limit), 20))
+        with self._connect() as conn:
+            done_rows = conn.execute(
+                "SELECT title FROM todos WHERE status = 'done' ORDER BY COALESCE(completed_at_utc, created_at_utc) DESC LIMIT ?",
+                (cap,),
+            ).fetchall()
+            dismissed_rows = conn.execute(
+                "SELECT title FROM todos WHERE status = 'dismissed' ORDER BY created_at_utc DESC LIMIT ?",
+                (cap,),
+            ).fetchall()
+        return [str(r["title"]) for r in done_rows], [str(r["title"]) for r in dismissed_rows]
+
     def add_waiting_on(
         self,
         *,
