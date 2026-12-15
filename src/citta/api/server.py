@@ -34,7 +34,7 @@ from citta import __version__
 from citta.api.mdns import MdnsAnnouncer
 from citta.audio import AudioPipeline, decode_audio_bytes
 from citta.config import RuntimePaths, SettingsStore
-from citta.intelligence import extract_deterministic, extract_with_llm
+from citta.intelligence import extract_deterministic, extract_with_llm, synthesize_ask_answer
 from citta.memory import (
     CittaStore,
     EmbeddingEngine,
@@ -649,6 +649,7 @@ def create_app(
         _principal: DevicePrincipal = Depends(require_principal),
     ):
         cfg = settings_store.get()
+        accepted_tasks, rejected_tasks = store.get_task_feedback_examples()
         ext = await extract_with_llm(
             req.transcript,
             settings=cfg,
@@ -656,6 +657,8 @@ def create_app(
             allow_private_egress=runtime_paths.allow_private_egress,
             speaker=req.speaker,
             english_reading=req.english_reading,
+            accepted_tasks=accepted_tasks,
+            rejected_tasks=rejected_tasks,
         )
         ep = store.add_episode(
             transcript=req.transcript,
@@ -735,14 +738,18 @@ def create_app(
         return {"memories": items}
 
     @app.post("/v1/ask")
-    def ask_citta(req: AskRequest, _principal: DevicePrincipal = Depends(require_principal)):
+    async def ask_citta(req: AskRequest, _principal: DevicePrincipal = Depends(require_principal)):
+        cfg = settings_store.get()
         hits = store.search_memories(req.question, limit=req.limit)
-        if not hits:
-            answer = "No matching memories found yet for that query."
-        else:
-            bullets = "\n".join(f"• {h['content']}" for h in hits[:5])
-            answer = f"Based on your stored Citta memories:\n{bullets}"
-        return {"question": req.question, "answer": answer, "sources": hits}
+        answer, used_llm = await synthesize_ask_answer(
+            req.question,
+            hits,
+            settings=cfg,
+            local_llm_url=local_llm_url,
+            allow_private_egress=runtime_paths.allow_private_egress,
+            resolve_dns=resolve_egress_dns,
+        )
+        return {"question": req.question, "answer": answer, "sources": hits, "used_llm": used_llm}
 
     @app.get("/v1/todos")
     def list_todos(
