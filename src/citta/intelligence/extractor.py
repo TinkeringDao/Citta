@@ -89,6 +89,294 @@ class ExtractionResult:
     used_llm: bool = False
 
 
+_NON_WORD_RE = re.compile(r"[^\w\u0900-\u0D7F]+", re.UNICODE)
+
+_SENTENCE_SPLIT_RE = re.compile(
+    r"(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bProf\.)(?<!\bSt\.)(?<!\bFr\.)(?<!\bHr\.)(?<!\bvs\.)(?<!\betc\.)"
+    r"(?<!\b\d\.)(?<!\b\d\d\.)"
+    r"(?<=[.!?])\s+",
+    re.IGNORECASE,
+)
+
+_POSSESSIVE_APOSTROPHE_RE = re.compile(r"(?:'|\u2019)s\b", re.IGNORECASE)
+
+_FILLER_WORDS: frozenset[str] = frozenset(
+    {
+        "yeah", "yes", "no", "okay", "ok", "hmm", "hm", "uh", "um", "ah", "oh",
+        "right", "sure", "thank", "thanks", "you", "bye", "hello", "hi", "hey",
+        "well", "so", "like", "just", "the", "a", "an", "and", "or", "but",
+        "it", "is", "was", "are", "were", "to", "of", "in", "on", "for",
+        "that", "this", "i", "we", "he", "she", "they",
+    }
+)
+
+_HALLUCINATED_OUTRO_RE = re.compile(
+    r"^\s*(?:thank\s+you\s+for\s+watching|thanks\s+for\s+watching|please\s+subscribe|subtitles\s+by|amara\.org)[.!\s]*$",
+    re.IGNORECASE,
+)
+
+_LEADING_MODAL_RE = re.compile(
+    r"^\s*(?:(?:citta|hey\s+citta|ok\s+citta|please|bitte)[,.:;-]*\s+)*"
+    r"(?:(?:remind\s+me\s+to|remember\s+to|don'?t\s+(?:let\s+me\s+)?forget\s+to|"
+    r"add\s+(?:a\s+)?to-?do(?:\s+to)?|"
+    r"i\s+will|i'll|i\s+am\s+going\s+to|i'm\s+going\s+to|i\s+need\s+to|i\s+have\s+to|i\s+must|"
+    r"ich\s+muss|ich\s+werde|we\s+will|we'll|we\s+need\s+to|we\s+have\s+to|let\s+me|let's|going\s+to|gonna)\s+|"
+    r"(?:note\s+to\s+self|erinner(?:e)?\s+mich(?:\s+daran)?)(?:[,.:;-]+\s*|\s+))",
+    re.IGNORECASE,
+)
+
+_TRAILING_IMMEDIATE_ADV_RE = re.compile(
+    r"\s+(?:now|right\s+now|here|there|again|first|too|also|already|yet|please)\s*$",
+    re.IGNORECASE,
+)
+
+_DEICTIC_ONLY_ACTION_RE = re.compile(
+    r"^(?:do|eat|put|take|get|make|fix|use|see|watch|try|check|move|open|close|give|bring|"
+    r"hold|touch|wash|clean|drink|read|say|tell|show|go|come|sit|stand|sleep|walk|run|play|look|call)"
+    r"(?:\s+(?:it|this|that|them|him|her|me|you|us|there|here|up|down|in|out|on|off|away|back|over|to|for|with|at))*\s*$",
+    re.IGNORECASE,
+)
+
+_IMMEDIATE_PHYSICAL_RE = re.compile(
+    r"\b(?:"
+    r"go(?:ing)?\s+to\s+(?:the\s+)?bed|"
+    r"go(?:ing)?\s+to\s+sleep|"
+    r"eat(?:ing)?\s+(?:the\s+|this\s+|that\s+|my\s+|your\s+|some\s+|an?\s+)?(?:egg|eggs|cake|food|rice|curry|breakfast|lunch|dinner|snack|it)\b|"
+    r"wash(?:ing)?\s+(?:the\s+|my\s+|your\s+)?(?:hand|hands|face|plate|mouth)|"
+    r"open(?:ing)?\s+the\s+door|"
+    r"clos(?:e|ing)\s+the\s+door|"
+    r"sit(?:ting)?\s+down|"
+    r"stand(?:ing)?\s+up|"
+    r"be\s+right\s+back|"
+    r"see\s+you\s+later|"
+    r"talk\s+to\s+you\s+later|"
+    r"drink(?:ing)?\s+(?:some\s+|the\s+)?water"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_INTERROGATIVE_START_RE = re.compile(
+    r"^\s*(?:did\s+you|do\s+you|are\s+you|can\s+you\s+see|what\s+is|what\s+are|how\s+many|"
+    r"how\s+much|why\s+did|where\s+is|who\s+is|if\s+you\s+want|if\s+you\s+like)\b",
+    re.IGNORECASE,
+)
+
+_BROADCAST_MEDIA_RE = re.compile(
+    r"\b(?:"
+    r"welcome\s+back\s+to\s+the\s+(?:show|podcast|channel)|"
+    r"on\s+(?:this|the)\s+(?:show|podcast)|in\s+this\s+(?:episode|podcast)|"
+    r"next\s+episode|different\s+podcast|"
+    r"thanks?\s+for\s+watching|thank\s+you\s+for\s+watching|see\s+you\s+in\s+the\s+next\s+video|"
+    r"subscribe\s+to\s+(?:the\s+|our\s+|my\s+)?(?:channel|podcast)|hit\s+the\s+(?:subscribe|like|bell)|"
+    r"link\s+in\s+the\s+description|comment\s+down\s+below|leave\s+a\s+comment|"
+    r"brought\s+to\s+you\s+by|today'?s\s+sponsor|our\s+sponsor|sponsored\s+by|"
+    r"support\s+us\s+on\s+patreon|our\s+patreon|patreon\s+link|"
+    r"my\s+guest\s+today|ladies\s+and\s+gentlemen|all\s+of\s+(?:the\s+)?listeners|our\s+listeners|our\s+viewers"
+    r")\b",
+    re.IGNORECASE,
+)
+
+_LLM_META_HALLUCINATION_TITLE_RE = re.compile(
+    r"^\s*(?:research|review|discuss|explore|investigate|learn\s+about|reflect\s+on|"
+    r"consider|think\s+about|keep\s+(?:communication|an?\s+open\s+mind|it\s+open))\b",
+    re.IGNORECASE,
+)
+
+_QUOTE_COMMITMENT_CUE_RE = re.compile(
+    r"\b(?:need\s+to|have\s+to|must|should|remind|remember|tomorrow|today|tonight|"
+    r"next\s+week|morgen|heute|n[äa]chste|muss|m[üu]ssen|rufe|kaufen|termin|erinnere|"
+    r"vergiss|schedule|appointment|deadline|class(?:es)?|meeting|abholen|[üu]berweisen|"
+    r"at\s+\d{1,2}|\d{1,2}\s*(?:am|pm|uhr))\b",
+    re.IGNORECASE,
+)
+
+_CONVERSATIONAL_FRAGMENT_TODO_RE = re.compile(
+    r"^(?:so[, ]|and\s+|but\s+|if\s+|then\s+|or\s+|yeah\b|yes[, ]|no[, ]|okay\b|ok[, ]|well\s+|"
+    r"yep[, ]|actually\s+|that'?s\s+|he'?s\s+|she'?s\s+|it'?s\s+|i\s+started\s+|i\s+got\s+|"
+    r"i\s+have\s+this\s+feeling|there\s+is\s+a\s+)",
+    re.IGNORECASE,
+)
+
+_NON_PERSON_NAMES: frozenset[str] = frozenset(
+    {
+        "unknown", "speaker", "listening", "contact", "caller", "other", "me", "user",
+        "owner", "citta", "none", "null", "n/a", "someone", "somebody", "everyone",
+        "anyone", "nobody", "person", "people", "child", "children", "kid", "kids",
+        "baby", "parent", "parents", "family", "friend", "friends", "colleague",
+        "colleagues", "staff", "team", "boss", "manager", "guest", "mother", "father",
+        "brother", "sister", "aunt", "uncle", "son", "daughter", "wife", "husband",
+        "he", "she", "him", "her", "they", "them", "we", "us", "you", "it", "this",
+        "that", "self", "myself", "company", "government", "police", "hospital", "clinic",
+        "school", "college", "kindergarten", "kita", "office", "home", "house", "hotel",
+        "website", "app", "phone", "laptop", "device", "tool", "agent", "ai", "llm",
+        "system", "server", "car", "vehicle", "door", "meeting", "security", "birthday",
+        "frau", "herr", "doctor", "doctors", "teacher", "teachers", "lawyer",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "january", "february", "march", "april", "may", "june", "july", "august",
+        "september", "october", "november", "december",
+    }
+)
+
+_NON_PERSON_SUBSTR_RE = re.compile(
+    r"(?:\b(?:market|network|calendar|contract|file|assist|business|class|night|tax|system|server|"
+    r"group|dept|department|club|bank|street|road|strasse|straße|kita|kindergarten|gmbh|ag|inc|llc|"
+    r"agent|project\s+manager|manager|director)\b|"
+    r"(?:verein|amt|behörde|behorde|institut|verband|agentur|schule|klinik|praxis|stiftung|verwaltung)\b|"
+    r"\d|/|@|:|_)",
+    re.IGNORECASE,
+)
+
+_RAW_CHATTER_MEMORY_START_RE = re.compile(
+    r"^(?:yeah\b|yes[, ]|no[, ]|okay\b|ok[, ]|hello\b|hi[, ]|hey[, ]|so[, ]|mm+\b|uh+\b|um+\b|"
+    r"well[, ]|sorry[, ]|thanks?\b|ciao\b|i\s+was\s+about\s+to\b|i\s+didn'?t\s+hear\b)",
+    re.IGNORECASE,
+)
+
+_EPHEMERAL_OR_META_MEMORY_RE = re.compile(
+    r"\b(?:right\s+now|taught\s+the\s+speaker|habit\s+of\s+leaving\s+reminders|"
+    r"citta\s+has\s+a\s+habit|assistant\s+can\s+provide)\b",
+    re.IGNORECASE,
+)
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Split prose into sentences without breaking honorifics (Dr., Prof.), decimals (M2.5), or ordinal dates (15. Mai)."""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    return [s.strip() for s in _SENTENCE_SPLIT_RE.split(raw) if s.strip()]
+
+
+def _meaningful_tokens(text: str) -> list[str]:
+    tokens = [t for t in _NON_WORD_RE.sub(" ", (text or "").lower()).split() if t]
+    return [t for t in tokens if t not in _FILLER_WORDS and len(t) > 1]
+
+
+def is_valid_person_name(name: str, *, owner_name: str = "Owner", allow_self: bool = False) -> bool:
+    """Return True only for plausible real human names/titles (excludes generic nouns, orgs, and system tags)."""
+    clean = re.sub(r"\s+", " ", (name or "").strip())
+    if len(clean) < 2 or len(clean) > 36:
+        return False
+    low = clean.lower()
+    if low in _NON_PERSON_NAMES:
+        return False
+    owner_low = (owner_name or "").strip().lower()
+    if not allow_self and owner_low and low == owner_low:
+        return False
+    if _NON_PERSON_SUBSTR_RE.search(clean):
+        return False
+    words = clean.split()
+    if len(words) > 3:
+        return False
+    if not clean[0].isalpha() or clean[0].islower():
+        return False
+    if len(words) == 1 and clean.isupper() and len(clean) >= 2:
+        return False
+    if _POSSESSIVE_APOSTROPHE_RE.search(clean):
+        return False
+    if all(w.rstrip(".").lower() in _NON_PERSON_NAMES for w in words):
+        return False
+    return True
+
+
+def is_broadcast_or_podcast_transcript(text: str) -> bool:
+    """Detect podcast, YouTube, TV, or broadcast media transcripts so they never generate personal tasks."""
+    return bool(_BROADCAST_MEDIA_RE.search(text or ""))
+
+
+def _has_meaningful_content(text: str) -> bool:
+    cleaned = (text or "").strip()
+    if not cleaned or _HALLUCINATED_OUTRO_RE.match(cleaned):
+        return False
+    return len(_meaningful_tokens(cleaned)) >= 2
+
+
+def condense_action_item_title(title: str, quote: str = "") -> str:
+    """Condense a raw utterance or verb phrase into a clean, concise imperative action-item title."""
+    raw = (title or quote or "").strip()
+    if not raw:
+        return ""
+    sentences = _split_sentences(raw)
+    chosen = sentences[0] if sentences else raw
+    if len(sentences) > 1:
+        for s in sentences:
+            if _LEADING_MODAL_RE.search(s) or any(
+                k in s.lower()
+                for k in ("remind", "erinnere", "need to", "have to", "muss", "call", "anrufen", "send", "schick", "buy", "kauf")
+            ):
+                chosen = s
+                break
+    stripped = _LEADING_MODAL_RE.sub("", chosen).strip(" ,.:;-!?")
+    if not stripped:
+        stripped = chosen.strip(" ,.:;-!?")
+    words = stripped.split()
+    if len(words) > 14:
+        stripped = " ".join(words[:14])
+    if stripped and stripped[0].islower():
+        stripped = stripped[0].upper() + stripped[1:]
+    return stripped
+
+
+def is_valid_action_item(title: str, quote: str = "", *, is_command: bool = False) -> bool:
+    """Post-extraction validity guard rejecting chatter, questions, deictic fragments, and media noise."""
+    raw_title = (title or "").strip()
+    if not raw_title:
+        return False
+    if is_command:
+        return len(raw_title.split()) >= 2 and not raw_title.endswith("?")
+
+    t_low = raw_title.lower()
+    q_low = (quote or "").strip().lower()
+
+    if raw_title.endswith("?") or _INTERROGATIVE_START_RE.match(t_low):
+        return False
+    if _CONVERSATIONAL_FRAGMENT_TODO_RE.match(t_low):
+        return False
+    if len(_split_sentences(raw_title)) > 1 or len(raw_title.split()) > 14:
+        return False
+
+    if _IMMEDIATE_PHYSICAL_RE.search(t_low) or _IMMEDIATE_PHYSICAL_RE.search(q_low):
+        return False
+    if _BROADCAST_MEDIA_RE.search(t_low) or _BROADCAST_MEDIA_RE.search(q_low):
+        return False
+    if _LLM_META_HALLUCINATION_TITLE_RE.match(t_low) and not _QUOTE_COMMITMENT_CUE_RE.search(q_low):
+        return False
+
+    core = _LEADING_MODAL_RE.sub("", t_low).strip(" ,.:;-!?")
+    core = _TRAILING_IMMEDIATE_ADV_RE.sub("", core).strip(" ,.:;-!?")
+    if not core or _DEICTIC_ONLY_ACTION_RE.match(core):
+        return False
+
+    return len(_meaningful_tokens(core)) >= 2
+
+
+def is_valid_durable_memory(fact: str, *, category: str = "fact") -> bool:
+    """Validate whether a candidate memory is a durable fact rather than ephemeral chatter or meta-noise."""
+    cleaned = (fact or "").strip()
+    if not cleaned:
+        return False
+    cat = (category or "").strip().lower()
+    low = cleaned.lower()
+    if cat != "bookmark" and (len(cleaned) < 16 or len(cleaned.split()) < 2):
+        return False
+    if cleaned.endswith("?") or _INTERROGATIVE_START_RE.match(low):
+        return False
+    if _RAW_CHATTER_MEMORY_START_RE.match(low):
+        return False
+    if _EPHEMERAL_OR_META_MEMORY_RE.search(low):
+        return False
+    if _IMMEDIATE_PHYSICAL_RE.search(low):
+        return False
+    if _BROADCAST_MEDIA_RE.search(low):
+        return False
+    if not _has_meaningful_content(cleaned):
+        return False
+    sentences = _split_sentences(cleaned)
+    if len(sentences) > 2 or (cat in {"general", "conversation", "other"} and len(sentences) > 1):
+        return False
+    return True
+
+
 def detect_wake_command(text: str, wake_phrases: list[str]) -> str | None:
     """Detect explicit voice commands addressed to Citta (e.g. 'Hey Citta, remind me to ...')."""
     raw = (text or "").strip()
@@ -132,16 +420,15 @@ def extract_deterministic(
     phrases = wake_phrases if wake_phrases is not None else ["citta", "hey citta", "ok citta"]
 
     wake_cmd = detect_wake_command(combined, phrases)
+    if is_broadcast_or_podcast_transcript(combined) and not wake_cmd:
+        first_sentence = (english_reading or transcript).strip().split("\n")[0][:180]
+        result.summary = first_sentence
+        return result
+
     if wake_cmd:
         result.wake_command = wake_cmd
-        # Strip leading reminder verb so the Todo title stays crisp
-        title = re.sub(
-            r"^(?:please\s+)?(?:remind me to|add(?: a)? todo(?: to)?|note to self[,:\s]+|remember to)\s+",
-            "",
-            wake_cmd,
-            flags=re.I,
-        ).strip()
-        if title:
+        title = condense_action_item_title(wake_cmd)
+        if title and is_valid_action_item(title, wake_cmd, is_command=True):
             result.todos.append(
                 {
                     "title": title[:160],
@@ -155,8 +442,9 @@ def extract_deterministic(
         for pat in EXPLICIT_REMINDER_PATTERNS:
             m = pat.search(combined)
             if m:
-                task = m.group(1).strip().split(".")[0].strip()
-                if len(task) >= 4:
+                first_clause = (_split_sentences(m.group(1)) or [m.group(1).strip()])[0]
+                task = condense_action_item_title(first_clause, m.group(0))
+                if len(task) >= 4 and is_valid_action_item(task, m.group(0), is_command=True):
                     result.todos.append(
                         {
                             "title": task[:160],
@@ -170,8 +458,9 @@ def extract_deterministic(
     for pat in WAITING_ON_PATTERNS:
         m = pat.search(combined)
         if m:
-            person, item = m.group(1).strip(), m.group(2).strip().split(".")[0].strip()
-            if person.lower() != owner_name.lower() and len(item) >= 4:
+            person = m.group(1).strip()
+            item = (_split_sentences(m.group(2)) or [m.group(2).strip()])[0].rstrip(".!?").strip()
+            if is_valid_person_name(person, owner_name=owner_name) and len(item) >= 4:
                 result.waiting_on.append(
                     {
                         "person": person,
@@ -458,50 +747,61 @@ async def extract_with_llm(
     )
     source_text = f"{transcript} {english_reading}"
     transcript_tainted = contains_prompt_injection(source_text)
-    for m in parsed.get("memories") or []:
-        if isinstance(m, dict) and str(m.get("content", "")).strip():
-            mem_content = str(m["content"]).strip()[:500]
-            if contains_prompt_injection(mem_content):
-                continue
-            out.memories.append(
-                {
-                    "content": mem_content,
-                    "category": str(m.get("category") or "fact")[:32],
-                }
-            )
-    if not transcript_tainted:
+    is_broadcast = is_broadcast_or_podcast_transcript(source_text) and det.wake_command is None
+    if not is_broadcast:
+        for m in parsed.get("memories") or []:
+            if isinstance(m, dict) and str(m.get("content", "")).strip():
+                mem_content = str(m["content"]).strip()[:500]
+                mem_cat = str(m.get("category") or "fact")[:32]
+                if contains_prompt_injection(mem_content):
+                    continue
+                if not is_valid_durable_memory(mem_content, category=mem_cat):
+                    continue
+                out.memories.append(
+                    {
+                        "content": mem_content,
+                        "category": mem_cat,
+                    }
+                )
+    if not transcript_tainted and not is_broadcast:
         for t in parsed.get("todos") or []:
             if isinstance(t, dict) and str(t.get("title", "")).strip():
-                title_txt = str(t["title"]).strip()[:160]
+                title_txt = condense_action_item_title(str(t["title"]).strip()[:160], str(t.get("source_quote") or ""))
                 quote = str(t.get("source_quote") or "")
                 if contains_prompt_injection(title_txt) or contains_prompt_injection(quote):
+                    continue
+                is_cmd_todo = bool(det.wake_command and is_quote_grounded(quote, det.wake_command, threshold=0.5))
+                if not is_valid_action_item(title_txt, quote, is_command=is_cmd_todo):
                     continue
                 if is_quote_grounded(quote, source_text):
                     out.todos.append(
                         {
-                            "title": title_txt,
+                            "title": title_txt[:160],
                             "owner_name": settings.owner_name,
                             "due_hint": str(t.get("due_hint") or "")[:64],
                             "source_quote": quote[:180],
                         }
                     )
-    if not out.todos and det.todos and not transcript_tainted:
+    if not out.todos and det.todos and not transcript_tainted and not is_broadcast:
         out.todos = det.todos
-    if not transcript_tainted:
+    if not transcript_tainted and not is_broadcast:
         for w in parsed.get("waiting_on") or []:
             if isinstance(w, dict) and str(w.get("person", "")).strip() and str(w.get("item", "")).strip():
+                person_txt = str(w["person"]).strip()[:64]
                 item_txt = str(w["item"]).strip()[:160]
                 quote = str(w.get("source_quote") or "")
                 if contains_prompt_injection(item_txt) or contains_prompt_injection(quote):
                     continue
+                if not is_valid_person_name(person_txt, owner_name=settings.owner_name):
+                    continue
                 if is_quote_grounded(quote, source_text):
                     out.waiting_on.append(
                         {
-                            "person": str(w["person"]).strip()[:64],
+                            "person": person_txt,
                             "item": item_txt,
                             "source_quote": quote[:180],
                         }
                     )
-    if not out.waiting_on and det.waiting_on and not transcript_tainted:
+    if not out.waiting_on and det.waiting_on and not transcript_tainted and not is_broadcast:
         out.waiting_on = det.waiting_on
     return out
