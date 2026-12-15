@@ -119,10 +119,26 @@ object CittaEndpointPolicy {
 @Serializable
 data class MemoryItemDto(
     val id: String = "",
+    val episode_id: String? = null,
     val content: String = "",
     val category: String = "fact",
     val speaker: String = "Owner",
+    val source_device: String = "manual",
     val created_at_utc: String = "",
+)
+
+@Serializable
+data class MemoryBucketDto(
+    val start: String = "",
+    val end: String = "",
+    val count: Int = 0,
+)
+
+@Serializable
+data class MemoryGapDto(
+    val start: String = "",
+    val end: String = "",
+    val duration_minutes: Double = 0.0,
 )
 
 @Serializable

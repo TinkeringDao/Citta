@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
+import math
 import sqlite3
 import threading
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -349,18 +351,178 @@ class CittaStore:
             return cur.rowcount > 0
 
     def list_memories(self, *, limit: int = 50, include_invalid: bool = False) -> list[dict[str, Any]]:
-        limit = max(1, min(limit, 200))
-        where = "" if include_invalid else "WHERE invalid_at_utc IS NULL"
+        items, _ = self.browse_memories(limit=limit, include_invalid=include_invalid)
+        return items
+
+    @staticmethod
+    def _encode_cursor(created_at_utc: str, memory_id: str) -> str:
+        raw = json.dumps({"ts": created_at_utc, "id": memory_id}, separators=(",", ":")).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii")
+
+    @staticmethod
+    def _decode_cursor(cursor: str) -> tuple[str, str]:
+        try:
+            padded = cursor + "=" * (-len(cursor) % 4)
+            data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("Cursor payload must be an object")
+            ts = data.get("ts")
+            mid = data.get("id")
+            if not isinstance(ts, str) or not isinstance(mid, str) or not ts or not mid:
+                raise ValueError("Empty cursor fields")
+            return ts, mid
+        except Exception as exc:
+            raise ValueError("Invalid pagination cursor.") from exc
+
+    def browse_memories(
+        self,
+        *,
+        since_utc: str | None = None,
+        until_utc: str | None = None,
+        speaker: str | None = None,
+        source_device: str | None = None,
+        limit: int = 50,
+        order: str = "desc",
+        cursor: str | None = None,
+        include_invalid: bool = False,
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """Browse memories chronologically with optional time window, speaker, source device, and cursor pagination."""
+        cap = max(1, min(int(limit), 200))
+        asc = (order or "desc").strip().lower() == "asc"
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_invalid:
+            clauses.append("m.invalid_at_utc IS NULL")
+        if since_utc:
+            clauses.append("m.created_at_utc >= ?")
+            params.append(since_utc)
+        if until_utc:
+            clauses.append("m.created_at_utc <= ?")
+            params.append(until_utc)
+        if speaker and speaker.strip():
+            clauses.append("LOWER(m.speaker) = LOWER(?)")
+            params.append(speaker.strip())
+        if source_device and source_device.strip():
+            clauses.append("LOWER(COALESCE(e.source, 'manual')) = LOWER(?)")
+            params.append(source_device.strip())
+        if cursor and cursor.strip():
+            cur_ts, cur_id = self._decode_cursor(cursor.strip())
+            op = ">" if asc else "<"
+            clauses.append(f"(m.created_at_utc {op} ? OR (m.created_at_utc = ? AND m.id {op} ?))")
+            params.extend([cur_ts, cur_ts, cur_id])
+
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        dir_sql = "ASC" if asc else "DESC"
+        params.append(cap + 1)
+
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT id, episode_id, created_at_utc, content, category, speaker, confidence, invalid_at_utc
-                FROM memories {where}
-                ORDER BY created_at_utc DESC LIMIT ?
+                SELECT
+                    m.id, m.episode_id, m.created_at_utc, m.content, m.category,
+                    m.speaker, m.confidence, m.invalid_at_utc,
+                    COALESCE(e.source, 'manual') AS source_device
+                FROM memories m
+                LEFT JOIN episodes e ON e.id = m.episode_id
+                {where_sql}
+                ORDER BY m.created_at_utc {dir_sql}, m.id {dir_sql}
+                LIMIT ?
                 """,
-                (limit,),
+                tuple(params),
             ).fetchall()
-        return [dict(r) for r in rows]
+
+        has_more = len(rows) > cap
+        page_rows = rows[:cap]
+        items = [dict(r) for r in page_rows]
+        next_cursor = self._encode_cursor(items[-1]["created_at_utc"], items[-1]["id"]) if has_more and items else None
+        return items, next_cursor
+
+    def summarize_memory_buckets(
+        self,
+        *,
+        since_dt: datetime,
+        until_dt: datetime,
+        bucket_seconds: int = 900,
+        speaker: str | None = None,
+        source_device: str | None = None,
+        gap_minutes: int | None = None,
+    ) -> dict[str, Any]:
+        """Compute memory counts per fixed time bucket (including empty buckets) and contiguous empty gaps."""
+        start_utc = since_dt.astimezone(UTC)
+        end_utc = until_dt.astimezone(UTC)
+        if end_utc <= start_utc:
+            raise ValueError("'until' must be after 'since'.")
+        step = max(60, int(bucket_seconds))
+        span_seconds = (end_utc - start_utc).total_seconds()
+        num_buckets = max(1, math.ceil(span_seconds / step))
+        if num_buckets > 1000:
+            raise ValueError("Requested window/bucket combination exceeds maximum of 1000 buckets.")
+
+        clauses = ["m.invalid_at_utc IS NULL", "m.created_at_utc >= ?", "m.created_at_utc <= ?"]
+        params: list[Any] = [start_utc.isoformat(), end_utc.isoformat()]
+        if speaker and speaker.strip():
+            clauses.append("LOWER(m.speaker) = LOWER(?)")
+            params.append(speaker.strip())
+        if source_device and source_device.strip():
+            clauses.append("LOWER(COALESCE(e.source, 'manual')) = LOWER(?)")
+            params.append(source_device.strip())
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT m.created_at_utc
+                FROM memories m
+                LEFT JOIN episodes e ON e.id = m.episode_id
+                WHERE {' AND '.join(clauses)}
+                ORDER BY m.created_at_utc ASC
+                """,
+                tuple(params),
+            ).fetchall()
+
+        counts = [0] * num_buckets
+        total = 0
+        for row in rows:
+            try:
+                ts = datetime.fromisoformat(str(row["created_at_utc"]).replace("Z", "+00:00")).astimezone(UTC)
+            except ValueError:
+                continue
+            offset = (ts - start_utc).total_seconds()
+            if offset < 0 or offset > span_seconds:
+                continue
+            idx = min(num_buckets - 1, int(offset // step))
+            counts[idx] += 1
+            total += 1
+
+        buckets: list[dict[str, Any]] = []
+        gaps: list[dict[str, Any]] = []
+        gap_start: datetime | None = None
+        for i in range(num_buckets):
+            b_start = start_utc + timedelta(seconds=i * step)
+            b_end = min(end_utc, start_utc + timedelta(seconds=(i + 1) * step))
+            c = counts[i]
+            buckets.append({"start": b_start.isoformat(), "end": b_end.isoformat(), "count": c})
+            if c == 0:
+                if gap_start is None:
+                    gap_start = b_start
+            else:
+                if gap_start is not None:
+                    dur_min = round((b_start - gap_start).total_seconds() / 60.0, 1)
+                    if gap_minutes is None or dur_min >= gap_minutes:
+                        gaps.append({"start": gap_start.isoformat(), "end": b_start.isoformat(), "duration_minutes": dur_min})
+                    gap_start = None
+        if gap_start is not None:
+            dur_min = round((end_utc - gap_start).total_seconds() / 60.0, 1)
+            if gap_minutes is None or dur_min >= gap_minutes:
+                gaps.append({"start": gap_start.isoformat(), "end": end_utc.isoformat(), "duration_minutes": dur_min})
+
+        return {
+            "window_start": start_utc.isoformat(),
+            "window_end": end_utc.isoformat(),
+            "bucket_seconds": step,
+            "total_memories": total,
+            "buckets": buckets,
+            "gaps": gaps,
+        }
 
     def search_memories(self, query: str, *, limit: int = 10) -> list[dict[str, Any]]:
         """Hybrid 4-way RRF search: FTS5 + German-folded FTS + Semantic Vector + Recency."""
@@ -621,6 +783,183 @@ class CittaStore:
             if blob:
                 out[str(row["speaker_name"])] = np.frombuffer(blob, dtype=np.float32).copy()
         return out
+
+    # ------------------------------------------------------------------
+    # Speaker Dossiers & Atomic Rename / Merge
+    # ------------------------------------------------------------------
+    def list_speakers(self) -> list[dict[str, Any]]:
+        """Aggregate known speakers across episodes, memories, and enrolled voiceprints."""
+        stats: dict[str, dict[str, Any]] = {}
+
+        def _ensure(name: str) -> dict[str, Any]:
+            clean = name.strip()
+            key = clean.lower()
+            if key not in stats:
+                stats[key] = {
+                    "name": clean,
+                    "episode_count": 0,
+                    "memory_count": 0,
+                    "has_voiceprint": False,
+                    "last_seen_utc": "",
+                }
+            return stats[key]
+
+        with self._connect() as conn:
+            for row in conn.execute("SELECT speakers_json, created_at_utc FROM episodes").fetchall():
+                try:
+                    spks = json.loads(row["speakers_json"] or "[]")
+                except json.JSONDecodeError:
+                    spks = []
+                ts = str(row["created_at_utc"] or "")
+                for spk in set(str(s).strip() for s in spks if str(s).strip()):
+                    entry = _ensure(spk)
+                    entry["episode_count"] += 1
+                    if ts > entry["last_seen_utc"]:
+                        entry["last_seen_utc"] = ts
+
+            for row in conn.execute(
+                "SELECT speaker, COUNT(*) AS cnt, MAX(created_at_utc) AS last_ts FROM memories WHERE invalid_at_utc IS NULL GROUP BY speaker"
+            ).fetchall():
+                spk = str(row["speaker"] or "").strip()
+                if not spk:
+                    continue
+                entry = _ensure(spk)
+                entry["memory_count"] += int(row["cnt"])
+                ts = str(row["last_ts"] or "")
+                if ts > entry["last_seen_utc"]:
+                    entry["last_seen_utc"] = ts
+
+            for row in conn.execute("SELECT speaker_name, updated_at_utc FROM voiceprints").fetchall():
+                spk = str(row["speaker_name"] or "").strip()
+                if not spk:
+                    continue
+                entry = _ensure(spk)
+                entry["has_voiceprint"] = True
+                ts = str(row["updated_at_utc"] or "")
+                if ts > entry["last_seen_utc"]:
+                    entry["last_seen_utc"] = ts
+
+        return sorted(stats.values(), key=lambda x: (x["last_seen_utc"], x["episode_count"], x["name"]), reverse=True)
+
+    def get_speaker_dossier(self, speaker_name: str, *, limit: int = 50) -> dict[str, Any]:
+        """Return all episodes (summaries + transcripts) and memories attributed to a speaker."""
+        target = (speaker_name or "").strip()
+        if not target:
+            raise ValueError("Speaker name cannot be empty.")
+        target_low = target.lower()
+        cap = max(1, min(int(limit), 200))
+
+        episodes: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            ep_rows = conn.execute("SELECT * FROM episodes ORDER BY started_at DESC").fetchall()
+            for r in ep_rows:
+                try:
+                    spks = json.loads(r["speakers_json"] or "[]")
+                except json.JSONDecodeError:
+                    spks = []
+                if any(str(s).strip().lower() == target_low for s in spks):
+                    try:
+                        ep_meta = json.loads(r["metadata_json"] or "{}")
+                    except json.JSONDecodeError:
+                        ep_meta = {}
+                    episodes.append(
+                        {
+                            "id": r["id"],
+                            "created_at_utc": r["created_at_utc"],
+                            "started_at": r["started_at"],
+                            "ended_at": r["ended_at"],
+                            "source": r["source"],
+                            "language": r["language"],
+                            "transcript": r["transcript"],
+                            "english_reading": r["english_reading"],
+                            "summary": r["summary"],
+                            "speakers": spks,
+                            "metadata": ep_meta,
+                        }
+                    )
+                    if len(episodes) >= cap:
+                        break
+
+        memories, _ = self.browse_memories(speaker=target, limit=cap, order="desc")
+        return {"speaker": target, "episodes": episodes, "memories": memories}
+
+    def rename_speaker(self, old_name: str, new_name: str) -> dict[str, Any]:
+        """Atomically rename or merge a speaker across episodes, memories, todos, waiting_on, and voiceprints."""
+        src = (old_name or "").strip()
+        dst = (new_name or "").strip()
+        if not src or not dst:
+            raise ValueError("Both old_name and new_name must be non-empty.")
+        if src == dst:
+            raise ValueError("old_name and new_name must differ.")
+        src_low = src.lower()
+
+        episodes_updated = 0
+        voiceprint_migrated = False
+        with self._lock, self._connect() as conn:
+            mem_cur = conn.execute(
+                "UPDATE memories SET speaker = ? WHERE LOWER(speaker) = ?",
+                (dst, src_low),
+            )
+            todo_cur = conn.execute(
+                "UPDATE todos SET owner_name = ? WHERE LOWER(owner_name) = ?",
+                (dst, src_low),
+            )
+            wo_cur = conn.execute(
+                "UPDATE waiting_on SET person = ? WHERE LOWER(person) = ?",
+                (dst, src_low),
+            )
+
+            for row in conn.execute("SELECT id, speakers_json FROM episodes").fetchall():
+                try:
+                    spks = json.loads(row["speakers_json"] or "[]")
+                except json.JSONDecodeError:
+                    continue
+                if not any(str(s).strip().lower() == src_low for s in spks):
+                    continue
+                new_spks: list[str] = []
+                seen_low: set[str] = set()
+                for s in spks:
+                    clean_s = str(s).strip()
+                    mapped = dst if clean_s.lower() == src_low else clean_s
+                    if mapped and mapped.lower() not in seen_low:
+                        seen_low.add(mapped.lower())
+                        new_spks.append(mapped)
+                conn.execute(
+                    "UPDATE episodes SET speakers_json = ? WHERE id = ?",
+                    (json.dumps(new_spks), row["id"]),
+                )
+                episodes_updated += 1
+
+            src_vp = conn.execute(
+                "SELECT speaker_name, embedding, sample_seconds, updated_at_utc FROM voiceprints WHERE LOWER(speaker_name) = ?",
+                (src_low,),
+            ).fetchone()
+            if src_vp is not None:
+                dst_vp = conn.execute(
+                    "SELECT speaker_name FROM voiceprints WHERE LOWER(speaker_name) = ?",
+                    (dst.lower(),),
+                ).fetchone()
+                if dst_vp is None or dst_vp["speaker_name"] == src_vp["speaker_name"]:
+                    conn.execute(
+                        "UPDATE voiceprints SET speaker_name = ? WHERE speaker_name = ?",
+                        (dst, src_vp["speaker_name"]),
+                    )
+                else:
+                    conn.execute(
+                        "DELETE FROM voiceprints WHERE speaker_name = ?",
+                        (src_vp["speaker_name"],),
+                    )
+                voiceprint_migrated = True
+
+        return {
+            "old_name": src,
+            "new_name": dst,
+            "episodes_updated": episodes_updated,
+            "memories_updated": mem_cur.rowcount,
+            "todos_updated": todo_cur.rowcount,
+            "waiting_on_updated": wo_cur.rowcount,
+            "voiceprint_migrated": voiceprint_migrated,
+        }
 
     # ------------------------------------------------------------------
     # Gen-3 SD Ring Custody Batch Deduplication

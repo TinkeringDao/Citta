@@ -7,10 +7,12 @@ import base64
 import binascii
 import json
 import logging
+import math
 import os
 import threading
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import uvicorn
@@ -25,6 +27,9 @@ from fastapi import (
     UploadFile,
     WebSocket,
     WebSocketDisconnect,
+)
+from fastapi import (
+    Path as ApiPath,
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
@@ -136,6 +141,58 @@ class RingBatchRequest(BaseModel):
     current_uptime_sec: int = Field(default=0, ge=0)
     fallback_anchor_utc: int = Field(default=0, ge=0)
     lang_hint: str = Field(default="", max_length=16)
+
+
+class SpeakerRenameRequest(BaseModel):
+    old_name: str = Field(..., min_length=1, max_length=64)
+    new_name: str = Field(..., min_length=1, max_length=64)
+
+
+_WINDOW_SECONDS: dict[str, int] = {
+    "1h": 3600,
+    "6h": 6 * 3600,
+    "24h": 24 * 3600,
+    "7d": 7 * 24 * 3600,
+}
+
+_BUCKET_SECONDS: dict[str, int] = {
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "6h": 6 * 3600,
+    "1d": 86400,
+}
+
+
+_DEFAULT_BUCKET_FOR_WINDOW: dict[str, str] = {
+    "1h": "5m",
+    "6h": "15m",
+    "24h": "1h",
+    "7d": "6h",
+}
+
+
+def _parse_timestamp_param(raw: str | None) -> datetime | None:
+    if raw is None or not raw.strip():
+        return None
+    val = raw.strip()
+    try:
+        ts_float = float(val)
+    except ValueError:
+        ts_float = None
+    if ts_float is not None:
+        if not math.isfinite(ts_float):
+            raise HTTPException(status_code=400, detail=f"Invalid timestamp: {val}")
+        try:
+            return datetime.fromtimestamp(ts_float, tz=UTC)
+        except (ValueError, OverflowError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=f"Timestamp out of range: {val}") from exc
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid timestamp: {val}") from exc
 
 
 def _parse_ws_control(text: str) -> dict[str, Any] | None:
@@ -731,11 +788,87 @@ def create_app(
     @app.get("/v1/memories")
     def list_memories(
         q: str = Query(default="", max_length=500),
-        limit: int = Query(default=30, ge=1, le=100),
+        since: str | None = Query(default=None, max_length=64),
+        until: str | None = Query(default=None, max_length=64),
+        window: str | None = Query(default=None, pattern="^(1h|6h|24h|7d)$"),
+        speaker: str | None = Query(default=None, max_length=64),
+        source_device: str | None = Query(default=None, max_length=64),
+        order: str = Query(default="desc", pattern="^(asc|desc)$"),
+        cursor: str | None = Query(default=None, max_length=256),
+        limit: int = Query(default=50, ge=1, le=200),
         _principal: DevicePrincipal = Depends(require_principal),
     ):
-        items = store.search_memories(q, limit=limit) if q.strip() else store.list_memories(limit=limit)
-        return {"memories": items}
+        if q.strip():
+            return {"memories": store.search_memories(q, limit=min(limit, 50)), "next_cursor": None}
+        since_dt = _parse_timestamp_param(since)
+        until_dt = _parse_timestamp_param(until)
+        if window and since_dt is None:
+            anchor = until_dt or datetime.now(UTC)
+            since_dt = anchor - timedelta(seconds=_WINDOW_SECONDS[window])
+        try:
+            items, next_cursor = store.browse_memories(
+                since_utc=since_dt.isoformat() if since_dt else None,
+                until_utc=until_dt.isoformat() if until_dt else None,
+                speaker=speaker,
+                source_device=source_device,
+                limit=limit,
+                order=order,
+                cursor=cursor,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"memories": items, "next_cursor": next_cursor}
+
+    @app.get("/v1/memories/summary")
+    def memories_summary(
+        window: str = Query(default="6h", pattern="^(1h|6h|24h|7d)$"),
+        bucket: str | None = Query(default=None, pattern="^(5m|15m|30m|1h|6h|1d)$"),
+        since: str | None = Query(default=None, max_length=64),
+        until: str | None = Query(default=None, max_length=64),
+        speaker: str | None = Query(default=None, max_length=64),
+        source_device: str | None = Query(default=None, max_length=64),
+        gap_minutes: int | None = Query(default=None, ge=1, le=10080),
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        until_dt = _parse_timestamp_param(until) or datetime.now(UTC)
+        since_dt = _parse_timestamp_param(since) or (until_dt - timedelta(seconds=_WINDOW_SECONDS[window]))
+        bucket_key = bucket or _DEFAULT_BUCKET_FOR_WINDOW[window]
+        try:
+            return store.summarize_memory_buckets(
+                since_dt=since_dt,
+                until_dt=until_dt,
+                bucket_seconds=_BUCKET_SECONDS[bucket_key],
+                speaker=speaker,
+                source_device=source_device,
+                gap_minutes=gap_minutes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/v1/speakers")
+    def list_speakers(_principal: DevicePrincipal = Depends(require_principal)):
+        return {"speakers": store.list_speakers()}
+
+    @app.get("/v1/speakers/{speaker_name}/episodes")
+    def speaker_dossier(
+        speaker_name: str = ApiPath(..., min_length=1, max_length=64),
+        limit: int = Query(default=50, ge=1, le=200),
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        try:
+            return store.get_speaker_dossier(speaker_name, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/speakers/rename")
+    def rename_speaker(
+        req: SpeakerRenameRequest,
+        _principal: DevicePrincipal = Depends(require_scope("admin")),
+    ):
+        try:
+            return store.rename_speaker(req.old_name, req.new_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/v1/ask")
     async def ask_citta(req: AskRequest, _principal: DevicePrincipal = Depends(require_principal)):
