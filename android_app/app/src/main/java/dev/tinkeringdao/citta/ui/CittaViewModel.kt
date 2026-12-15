@@ -11,6 +11,8 @@ import dev.tinkeringdao.citta.data.CittaEndpointPolicy
 import dev.tinkeringdao.citta.data.CittaRepository
 import dev.tinkeringdao.citta.data.CustodySpoolStore
 import dev.tinkeringdao.citta.data.EpisodeDto
+import dev.tinkeringdao.citta.data.MemoryBucketDto
+import dev.tinkeringdao.citta.data.MemoryGapDto
 import dev.tinkeringdao.citta.data.MemoryItemDto
 import dev.tinkeringdao.citta.data.SecurePrefs
 import dev.tinkeringdao.citta.data.TodoItemDto
@@ -91,6 +93,9 @@ data class CittaUiState(
 
     // Live Data
     val memories: List<MemoryItemDto> = emptyList(),
+    val timelineWindow: String = "6h",
+    val memoryBuckets: List<MemoryBucketDto> = emptyList(),
+    val memoryGaps: List<MemoryGapDto> = emptyList(),
     val episodes: List<EpisodeDto> = emptyList(),
     val todos: List<TodoItemDto> = emptyList(),
     val waitingOn: List<WaitingOnDto> = emptyList(),
@@ -388,6 +393,19 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun selectTimelineWindow(window: String) {
+        _state.update { it.copy(timelineWindow = window) }
+        refreshAll()
+    }
+
+    private fun bucketForWindow(window: String): Pair<String, String> = when (window) {
+        "1h" -> "1h" to "5m"
+        "6h" -> "6h" to "15m"
+        "24h" -> "24h" to "1h"
+        "7d" -> "7d" to "6h"
+        else -> "24h" to "1h"
+    }
+
     fun refreshAll() {
         val token = prefs.readDeviceToken() ?: return
         val cur = _state.value
@@ -398,7 +416,21 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                 val owner = statusObj["owner_name"]?.jsonPrimitive?.content ?: cur.ownerName
                 val node = statusObj["node_name"]?.jsonPrimitive?.content ?: cur.nodeName
 
-                val (_, memObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/memories?limit=30")
+                val memPath = if (cur.timelineWindow == "all") {
+                    "/v1/memories?limit=100&order=desc"
+                } else {
+                    "/v1/memories?window=${cur.timelineWindow}&limit=100&order=desc"
+                }
+                val (sumWin, sumBucket) = bucketForWindow(cur.timelineWindow)
+                val (_, memObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, memPath)
+                val sumObj = runCatching {
+                    repo.getJson(
+                        cur.lanUrl,
+                        cur.tailscaleUrl,
+                        token,
+                        "/v1/memories/summary?window=$sumWin&bucket=$sumBucket",
+                    ).second
+                }.getOrNull()
                 val (_, epObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/episodes?limit=20")
                 val (_, tdObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/todos")
                 val (_, woObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/waiting-on")
@@ -406,6 +438,12 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
 
                 val memories = memObj["memories"]?.jsonArray?.map {
                     json.decodeFromJsonElement(MemoryItemDto.serializer(), it)
+                }.orEmpty()
+                val buckets = sumObj?.get("buckets")?.jsonArray?.map {
+                    json.decodeFromJsonElement(MemoryBucketDto.serializer(), it)
+                }.orEmpty()
+                val gaps = sumObj?.get("gaps")?.jsonArray?.map {
+                    json.decodeFromJsonElement(MemoryGapDto.serializer(), it)
                 }.orEmpty()
                 val episodes = epObj["episodes"]?.jsonArray?.map {
                     json.decodeFromJsonElement(EpisodeDto.serializer(), it)
@@ -430,6 +468,8 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                         ownerName = owner,
                         nodeName = node,
                         memories = memories,
+                        memoryBuckets = buckets,
+                        memoryGaps = gaps,
                         episodes = episodes,
                         todos = todos,
                         waitingOn = waiting,

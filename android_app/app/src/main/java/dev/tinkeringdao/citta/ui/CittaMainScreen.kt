@@ -250,24 +250,89 @@ private fun MindTab(
     }
 
     CittaSection(
-        title = "Recent memories",
+        title = "Memory timeline",
         trailing = { Text("${state.memories.size}", color = palette.inkMuted, fontSize = 12.sp) },
     ) {
+        val windows = listOf("1h" to "1h", "6h" to "6h", "24h" to "24h", "7d" to "7d", "all" to "All")
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            windows.forEach { (key, label) ->
+                val selected = state.timelineWindow == key
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(if (selected) palette.accent else palette.surface)
+                        .clickable { vm.selectTimelineWindow(key) }
+                        .padding(vertical = 6.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) palette.canvas else palette.inkSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+        if (state.memoryBuckets.isNotEmpty()) {
+            val maxCount = (state.memoryBuckets.maxOfOrNull { it.count } ?: 1).coerceAtLeast(1)
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    state.memoryBuckets.forEach { b ->
+                        val frac = if (b.count == 0) 0.18f else (b.count.toFloat() / maxCount.toFloat()).coerceIn(0.28f, 1f)
+                        val barColor = if (b.count == 0) palette.danger.copy(alpha = 0.28f) else palette.accent
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height((24f * frac).dp)
+                                .background(barColor),
+                        )
+                    }
+                }
+                if (state.memoryGaps.isNotEmpty() || state.timelineWindow == "all") {
+                    Spacer(Modifier.height(4.dp))
+                    val prefix = if (state.timelineWindow == "all") "Last 24h activity · " else ""
+                    val gapText = if (state.memoryGaps.isNotEmpty()) "${state.memoryGaps.size} quiet gap(s) highlighted" else "No quiet gaps"
+                    Text(
+                        text = "$prefix$gapText",
+                        color = palette.inkMuted,
+                        fontSize = 11.sp,
+                    )
+                }
+            }
+            CittaHairline()
+        }
         if (state.memories.isEmpty()) {
             Text(
-                text = "No memories yet. Start capture above or open Explore to try wake commands and hybrid search.",
+                text = "No memories in this timeframe. Adjust the window above or open Explore to test capture.",
                 color = palette.inkMuted,
                 fontSize = 13.sp,
                 lineHeight = 19.sp,
                 modifier = Modifier.padding(14.dp),
             )
         } else {
-            state.memories.take(12).forEachIndexed { idx, m ->
+            state.memories.take(30).forEachIndexed { idx, m ->
                 if (idx > 0) CittaHairline()
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text(m.content, color = palette.inkPrimary, fontSize = 14.sp, lineHeight = 20.sp)
                     Spacer(Modifier.height(4.dp))
-                    Text("${m.speaker}  ${m.category}", color = palette.inkMuted, fontSize = 12.sp)
+                    val tsLabel = m.created_at_utc.take(16).replace("T", " ")
+                    Text(
+                        text = "$tsLabel · ${m.speaker} · ${m.source_device} · ${m.category}",
+                        color = palette.inkMuted,
+                        fontSize = 12.sp,
+                    )
                 }
             }
         }
