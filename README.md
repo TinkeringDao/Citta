@@ -54,7 +54,7 @@ Citta targets **Omi Consumer Version 1 (CV1)** — the MIT-licensed 25.5 mm wear
   <img src="assets/readme/citta-app-themes.png" alt="Citta Android Companion across OLED Matte, Pale Blue, Gruvbox, and Paper Light themes" width="100%" />
 </p>
 
-Jetpack Compose companion with **5 quiet 1dp themes** (*OLED Matte, Pale Blue, Pale Green, Gruvbox, Paper Light*), QR pairing, on-demand SHA-256-verified model downloads, and an isolated offline feature sandbox.
+Jetpack Compose companion with **5 quiet 1dp themes** (*OLED Matte, Pale Blue, Pale Green, Gruvbox, Paper Light*), chronological timeline & speaker dossiers, Map-Reduce `/v1/ask` recall, QR pairing, on-demand SHA-256-verified model downloads, and an isolated offline feature sandbox.
 
 ## Quick Start & Verification
 
