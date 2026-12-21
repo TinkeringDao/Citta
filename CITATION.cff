@@ -1,10 +1,10 @@
 cff-version: "1.2.0"
 title: "Citta: Self-Hosted, Privacy-First Wearable Memory System for Omi CV1 Hardware"
-message: "If you use Citta or reference its clean-room Omi CV1 BLE/SD-card custody stack, quote-grounded wearable action-item extraction, local multilingual ASR/translation pipeline, or DNS-pinned per-hop SSRF and fail-closed SHA-256 model-pinning security architecture, please cite this software using the metadata below."
+message: "If you use Citta or reference its clean-room Omi CV1 BLE/SD-card custody stack, quote-grounded wearable action-item extraction, chronological timeline and speaker dossier synthesis, local multilingual ASR/translation pipeline, or DNS-pinned per-hop SSRF and fail-closed SHA-256 model-pinning security architecture, please cite this software using the metadata below."
 type: software
-version: "1.0.3"
+version: "1.1.0"
 doi: "10.5281/zenodo.25066925"
-date-released: "2026-12-12"
+date-released: "2026-12-21"
 license: Apache-2.0
 repository-code: "https://github.com/TinkeringDao/Citta"
 url: "https://github.com/TinkeringDao/Citta"
@@ -12,19 +12,22 @@ abstract: >-
   Open-source, self-hosted, privacy-first wearable memory system engineered for
   Based Hardware's MIT-licensed Omi Consumer Version 1 (CV1) wearable pendant
   with zero cloud lock-in. Unites a clean-room pure-Kotlin BLE GATT and Gen-3
-  SD NAND ring-buffer custody relay with zero precompiled native .so blobs, a
+  SD NAND ring-buffer custody relay with zero precompiled native .so blobs; a
   local multilingual speech and verification pipeline (Silero VAD with
   quiet-pendant peak gain normalization, CAM++ speaker-identity gating,
-  Parakeet-TDT-0.6B-v3 / faster-whisper / IndicConformer-600M-RNNT CPU ASR,
-  offline IndicTrans2-200M INT8 22-Indian-language translation, and
-  quote-grounded action-item verification), embedded SQLite FTS5 (German umlaut
-  folding) + sqlite-vec 4-way Reciprocal Rank Fusion hybrid memory with
-  temporal invalidation, pluggable external memory sinks and a scope-restricted
-  MCP endpoint (/mcp), and defense-in-depth self-hosting security (256-bit QR
-  pairing to Argon2id scoped Bearer tokens, DNS-pinned per-hop TLS-SNI SSRF
-  egress protection, fail-closed SHA-256 and immutable commit-URL model
-  pinning, zero-docker.sock LLM supervision, and non-root read-only
-  containers).
+  per-utterance code-switching across Parakeet-TDT-0.6B-v3 / faster-whisper /
+  IndicConformer-600M-RNNT CPU ASR, offline IndicTrans2-200M INT8 translation
+  with repetition-loop guards, quote-grounded extraction and memory hygiene
+  guards, Map-Reduce conversation summarization, task feedback learning, and
+  LLM-synthesized /v1/ask recall); embedded SQLite FTS5 (German umlaut folding)
+  + sqlite-vec 4-way Reciprocal Rank Fusion hybrid memory with temporal
+  invalidation, chronological timeline gap-summary buckets, speaker dossiers,
+  pluggable Hindsight/Qdrant/webhook sinks, and a scope-restricted MCP endpoint
+  (/mcp); and defense-in-depth self-hosting security (256-bit QR pairing to
+  Argon2id scoped Bearer tokens, DNS-pinned per-hop TLS-SNI SSRF egress
+  protection, fail-closed SHA-256 and immutable commit-URL model pinning,
+  spoken indirect prompt-injection red-team gates, zero-docker.sock LLM
+  supervision, and non-root read-only containers).
 authors:
   - family-names: "Arackal Sanu"
     given-names: "Vaisakhan"
@@ -39,17 +42,17 @@ identifiers:
     value: "10.5281/zenodo.25066925"
     description: "CERN Zenodo Concept DOI (all versions)"
   - type: doi
+    value: "10.5281/zenodo.25483436"
+    description: "CERN Zenodo Software Archive DOI (v1.1.0)"
+  - type: doi
     value: "10.5281/zenodo.25066926"
     description: "CERN Zenodo Software Archive DOI (v1.0.0)"
-  - type: swh
-    value: "swh:1:rev:868f609fa078367621f9cc74e799b4963a3fb5c2"
-    description: "Software Heritage revision SWHID (v1.0.0)"
   - type: swh
     value: "swh:1:snp:d494e4ac461bad25fcd7780ab94880a1389ea6c7"
     description: "Software Heritage archive snapshot SWHID"
   - type: url
-    value: "https://github.com/TinkeringDao/Citta/releases/tag/v1.0.0"
-    description: "Signed GitHub Release v1.0.0"
+    value: "https://github.com/TinkeringDao/Citta/releases/tag/v1.1.0"
+    description: "Signed GitHub Release v1.1.0"
 keywords:
   - wearable-ai
   - self-hosted
