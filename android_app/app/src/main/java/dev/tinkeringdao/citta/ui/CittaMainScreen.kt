@@ -337,6 +337,41 @@ private fun MindTab(
             }
         }
     }
+
+    if (state.episodes.isNotEmpty()) {
+        CittaSection(
+            title = "Recent episodes",
+            trailing = { Text("${state.episodes.size}", color = palette.inkMuted, fontSize = 12.sp) },
+        ) {
+            state.episodes.take(10).forEachIndexed { idx, ep ->
+                if (idx > 0) CittaHairline()
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    val heading = ep.summary.ifBlank { ep.transcript }.lineSequence().firstOrNull().orEmpty().take(120)
+                    Text(heading, color = palette.inkPrimary, fontSize = 14.sp, lineHeight = 20.sp)
+                    Spacer(Modifier.height(4.dp))
+                    val tsLabel = ep.created_at_utc.take(16).replace("T", " ")
+                    Text(
+                        text = "$tsLabel · ${ep.language.uppercase()} · ${ep.source}",
+                        color = palette.inkMuted,
+                        fontSize = 12.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("pdf" to "PDF", "md" to "Markdown", "txt" to "Text").forEach { (fmt, label) ->
+                            Box(
+                                modifier = Modifier
+                                    .background(palette.surface)
+                                    .clickable { vm.exportEpisode(ep.id, format = fmt, include = "both") }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(text = "Share $label", color = palette.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
