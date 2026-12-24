@@ -239,6 +239,57 @@ class CittaStore:
             "metadata": meta,
         }
 
+    def get_episode_detail(self, episode_id: str) -> dict[str, Any] | None:
+        """Return a single episode along with its associated todos, waiting_on items, and memories."""
+        eid = (episode_id or "").strip()
+        if not eid:
+            return None
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM episodes WHERE id = ?", (eid,)).fetchone()
+            if row is None:
+                return None
+            todo_rows = conn.execute(
+                "SELECT * FROM todos WHERE episode_id = ? ORDER BY created_at_utc ASC",
+                (eid,),
+            ).fetchall()
+            wo_rows = conn.execute(
+                "SELECT * FROM waiting_on WHERE episode_id = ? ORDER BY created_at_utc ASC",
+                (eid,),
+            ).fetchall()
+            mem_rows = conn.execute(
+                """
+                SELECT id, episode_id, created_at_utc, content, category, speaker, confidence, invalid_at_utc
+                FROM memories
+                WHERE episode_id = ? AND invalid_at_utc IS NULL
+                ORDER BY created_at_utc ASC
+                """,
+                (eid,),
+            ).fetchall()
+        try:
+            speakers = json.loads(row["speakers_json"] or "[]")
+        except json.JSONDecodeError:
+            speakers = []
+        try:
+            metadata = json.loads(row["metadata_json"] or "{}")
+        except json.JSONDecodeError:
+            metadata = {}
+        return {
+            "id": row["id"],
+            "created_at_utc": row["created_at_utc"],
+            "started_at": row["started_at"],
+            "ended_at": row["ended_at"],
+            "source": row["source"],
+            "language": row["language"],
+            "transcript": row["transcript"],
+            "english_reading": row["english_reading"],
+            "summary": row["summary"],
+            "speakers": speakers,
+            "metadata": metadata,
+            "todos": [dict(t) for t in todo_rows],
+            "waiting_on": [dict(w) for w in wo_rows],
+            "memories": [dict(m) for m in mem_rows],
+        }
+
     def list_episodes(self, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
         limit = max(1, min(limit, 200))
         offset = max(0, offset)

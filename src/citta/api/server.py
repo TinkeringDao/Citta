@@ -32,10 +32,11 @@ from fastapi import (
     Path as ApiPath,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from citta import __version__
+from citta.api.exporter import export_episode_bytes
 from citta.api.mdns import MdnsAnnouncer
 from citta.audio import AudioPipeline, decode_audio_bytes
 from citta.config import RuntimePaths, SettingsStore
@@ -770,6 +771,34 @@ def create_app(
         _principal: DevicePrincipal = Depends(require_principal),
     ):
         return {"episodes": store.list_episodes(limit=limit, offset=offset)}
+
+    @app.get("/v1/episodes/{episode_id}/export")
+    async def export_episode(
+        episode_id: str = ApiPath(..., min_length=1, max_length=64),
+        format: str = Query(default="md", max_length=16),
+        include: str = Query(default="both", max_length=16),
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        detail = store.get_episode_detail(episode_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Episode not found.")
+        try:
+            payload, media_type, filename = await asyncio.to_thread(
+                export_episode_bytes,
+                detail,
+                fmt=format,
+                include=include,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return Response(
+            content=payload,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "no-store",
+            },
+        )
 
     @app.post("/v1/memories")
     async def create_memory(

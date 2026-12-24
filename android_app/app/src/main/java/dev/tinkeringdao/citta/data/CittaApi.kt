@@ -336,6 +336,46 @@ class CittaRepository(
         return text
     }
 
+    suspend fun downloadExportBytes(
+        lanUrl: String,
+        tailscaleUrl: String,
+        token: String,
+        path: String,
+        fallbackFilename: String,
+        fallbackMime: String,
+    ): Triple<ByteArray, String, String> = withContext(Dispatchers.IO) {
+        val bases = candidateBases(lanUrl, tailscaleUrl)
+        if (bases.isEmpty()) throw IOException("No valid LAN or Tailscale Citta Node URL configured.")
+        var lastErr: Exception? = null
+        for (base in bases) {
+            try {
+                val req = Request.Builder()
+                    .url("$base$path")
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IOException("HTTP ${resp.code}: ${resp.body?.string()?.take(200).orEmpty()}")
+                    }
+                    val bytes = resp.body?.bytes() ?: ByteArray(0)
+                    val mime = resp.header("Content-Type")?.substringBefore(";")?.trim().orEmpty().ifBlank { fallbackMime }
+                    val disp = resp.header("Content-Disposition").orEmpty()
+                    val parsedName = Regex("""filename="([^"]+)"""").find(disp)?.groupValues?.getOrNull(1)
+                        ?.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+                        ?.trimStart('.')
+                        ?.take(96)
+                        ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+                        ?: fallbackFilename
+                    return@withContext Triple(bytes, mime, parsedName)
+                }
+            } catch (e: Exception) {
+                lastErr = e
+            }
+        }
+        throw lastErr ?: IOException("Unable to download export from Citta Node.")
+    }
+
     /**
      * Probes allowed LAN and Tailscale endpoints via `/healthz` and returns `(baseUrl, routeLabel)`
      * for the first reachable Citta Node, or `null` if offline.

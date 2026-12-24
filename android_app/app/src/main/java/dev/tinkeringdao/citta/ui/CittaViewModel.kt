@@ -1,10 +1,14 @@
 package dev.tinkeringdao.citta.ui
 
 import android.app.Application
+import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.File
 import dev.tinkeringdao.citta.ble.OmiRelayService
 import dev.tinkeringdao.citta.data.CatalogModelDto
 import dev.tinkeringdao.citta.data.CittaEndpointPolicy
@@ -19,6 +23,7 @@ import dev.tinkeringdao.citta.data.TodoItemDto
 import dev.tinkeringdao.citta.data.WaitingOnDto
 import dev.tinkeringdao.citta.theme.CittaThemeId
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -396,6 +401,61 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     fun selectTimelineWindow(window: String) {
         _state.update { it.copy(timelineWindow = window) }
         refreshAll()
+    }
+
+    fun exportEpisode(episodeId: String, format: String = "pdf", include: String = "both") {
+        val token = prefs.readDeviceToken()
+        if (token.isNullOrBlank()) {
+            _state.update { it.copy(bannerMessage = "Pair a Citta Node first to export episodes.") }
+            return
+        }
+        val cur = _state.value
+        val safeFmt = if (format in setOf("pdf", "md", "txt")) format else "pdf"
+        val safeInc = if (include in setOf("both", "summary", "transcript")) include else "both"
+        val fallbackMime = when (safeFmt) {
+            "pdf" -> "application/pdf"
+            "txt" -> "text/plain"
+            else -> "text/markdown"
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, bannerMessage = null) }
+            try {
+                val encodedId = Uri.encode(episodeId)
+                val (bytes, mime, filename) = repo.downloadExportBytes(
+                    lanUrl = cur.lanUrl,
+                    tailscaleUrl = cur.tailscaleUrl,
+                    token = token,
+                    path = "/v1/episodes/$encodedId/export?format=$safeFmt&include=$safeInc",
+                    fallbackFilename = "citta_episode.$safeFmt",
+                    fallbackMime = fallbackMime,
+                )
+                val app = getApplication<Application>()
+                val outFile = withContext(Dispatchers.IO) {
+                    val exportDir = File(app.cacheDir, "exports").apply { mkdirs() }
+                    val candidate = File(exportDir, filename)
+                    require(candidate.canonicalFile.parentFile == exportDir.canonicalFile) {
+                        "Invalid export filename"
+                    }
+                    candidate.writeBytes(bytes)
+                    candidate
+                }
+                val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", outFile)
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, filename)
+                    clipData = ClipData.newRawUri(filename, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(shareIntent, "Share Citta export").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                app.startActivity(chooser)
+                _state.update { it.copy(isBusy = false, bannerMessage = "Exported $filename") }
+            } catch (e: Exception) {
+                _state.update { it.copy(isBusy = false, bannerMessage = "Export failed: ${e.message}") }
+            }
+        }
     }
 
     private fun bucketForWindow(window: String): Pair<String, String> = when (window) {
