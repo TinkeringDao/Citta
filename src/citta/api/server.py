@@ -491,6 +491,7 @@ def create_app(
         cfg = settings_store.get()
         return {
             "version": __version__,
+            "releases_url": "https://github.com/TinkeringDao/Citta/releases/latest",
             "node_name": cfg.node_name,
             "owner_name": cfg.owner_name,
             "setup_completed": cfg.setup_completed,
