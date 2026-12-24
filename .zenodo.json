@@ -1,6 +1,6 @@
 {
   "title": "Citta: Self-Hosted, Privacy-First Wearable Memory System for Omi CV1 Hardware",
-  "description": "<p>Open-source, self-hosted, privacy-first wearable memory system (<code>Apache-2.0</code>, <code>v1.2.0</code>) engineered for Based Hardware's MIT-licensed <strong>Omi Consumer Version 1 (CV1)</strong> wearable pendant with zero cloud lock-in.</p><p>Version <code>1.2.0</code> adds: (1) multi-format episode export (<code>PDF</code> with Unicode/Indic font fallback, <code>Markdown</code>, and <code>Plain Text</code>) via <code>GET /v1/episodes/{id}/export</code> plus Android <code>FileProvider</code> Share sheet integration; (2) deterministic claim verification (<code>verify_todo_claim</code>, <code>filter_verified_todos</code>, dismissed-feedback suppression, and symmetric media quarantine) backed by Hypothesis property/stateful invariant tests and an automated CI eval scorecard; and (3) dual-source in-app Android APK update notifications (local Citta Node version comparison + optional daily GitHub Releases check) with automated release APK publishing and SHA-256 checksums.</p><p>Archived alongside a DigiCert <code>RFC 3161</code> SHA-512 cryptographic timestamp token (<code>.tsr</code>) under Concept DOI <code>10.5281/zenodo.25066925</code>. Independent open-source project; not affiliated with or endorsed by Based Hardware (see <code>LEGAL.md</code> and <code>NOTICE</code>).</p>",
+  "description": "<p>Open-source, self-hosted, privacy-first wearable memory system (<code>Apache-2.0</code>, <code>v1.2.1</code>) engineered for Based Hardware's MIT-licensed <strong>Omi Consumer Version 1 (CV1)</strong> wearable pendant with zero cloud lock-in.</p><p>Version <code>1.2.0</code> adds: (1) multi-format episode export (<code>PDF</code> with Unicode/Indic font fallback, <code>Markdown</code>, and <code>Plain Text</code>) via <code>GET /v1/episodes/{id}/export</code> plus Android <code>FileProvider</code> Share sheet integration; (2) deterministic claim verification (<code>verify_todo_claim</code>, <code>filter_verified_todos</code>, dismissed-feedback suppression, and symmetric media quarantine) backed by Hypothesis property/stateful invariant tests and an automated CI eval scorecard; and (3) dual-source in-app Android APK update notifications (local Citta Node version comparison + optional daily GitHub Releases check) with automated release APK publishing and SHA-256 checksums.</p><p>Archived alongside a DigiCert <code>RFC 3161</code> SHA-512 cryptographic timestamp token (<code>.tsr</code>) under Concept DOI <code>10.5281/zenodo.25066925</code>. Independent open-source project; not affiliated with or endorsed by Based Hardware (see <code>LEGAL.md</code> and <code>NOTICE</code>).</p>",
   "upload_type": "software",
   "license": "apache-2.0",
   "creators": [
@@ -25,7 +25,7 @@
   ],
   "related_identifiers": [
     {
-      "identifier": "https://github.com/TinkeringDao/Citta/releases/tag/v1.2.0",
+      "identifier": "https://github.com/TinkeringDao/Citta/releases/tag/v1.2.1",
       "relation": "isIdenticalTo",
       "resource_type": "software"
     },

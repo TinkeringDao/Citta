@@ -87,18 +87,21 @@ jobs:
             sha256sum "$(basename "$APK_OUT")" > SHA256SUMS.txt
           )
 
-      - name: Create or update GitHub Release with APK and checksums
+      - name: Create GitHub Release with APK and checksums atomically
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
         run: |
           set -euo pipefail
-          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              "$RUNNER_TEMP"/release-assets/*.apk \
+              "$RUNNER_TEMP"/release-assets/SHA256SUMS.txt \
+              --clobber
+          else
             gh release create "$RELEASE_TAG" \
+              "$RUNNER_TEMP"/release-assets/*.apk \
+              "$RUNNER_TEMP"/release-assets/SHA256SUMS.txt \
               --title "Citta $RELEASE_TAG" \
               --generate-notes
           fi
-          gh release upload "$RELEASE_TAG" \
-            "$RUNNER_TEMP"/release-assets/*.apk \
-            "$RUNNER_TEMP"/release-assets/SHA256SUMS.txt \
-            --clobber
