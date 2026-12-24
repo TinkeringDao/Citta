@@ -13,16 +13,32 @@ android {
         applicationId = "dev.tinkeringdao.citta"
         minSdk = 31
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         }
     }
 
+    signingConfigs {
+        val ksPath = System.getenv("CITTA_KEYSTORE_PATH").orEmpty()
+        val ksPass = System.getenv("CITTA_KEYSTORE_PASSWORD").orEmpty()
+        val keyAliasEnv = System.getenv("CITTA_KEY_ALIAS").orEmpty()
+        val keyPass = System.getenv("CITTA_KEY_PASSWORD").orEmpty()
+        if (ksPath.isNotBlank() && ksPass.isNotBlank() && keyAliasEnv.isNotBlank() && keyPass.isNotBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = ksPass
+                keyAlias = keyAliasEnv
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

@@ -440,6 +440,26 @@ class CittaRepository(
     }
 
     /**
+     * Queries GitHub Releases for the latest published Citta release without sending any
+     * device credentials or node metadata. Returns `null` when up to date or offline.
+     */
+    suspend fun fetchLatestGitHubRelease(installedVersion: String): AppUpdateInfo? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(AppUpdatePolicy.GITHUB_LATEST_API_URL)
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "Citta-Android/${installedVersion.ifBlank { "0.0.0" }}")
+                .get()
+                .build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val body = resp.body?.string().orEmpty()
+                AppUpdatePolicy.parseGitHubReleaseJson(body, installedVersion)
+            }
+        }.getOrNull()
+    }
+
+    /**
      * Opens an authenticated live audio WebSocket (`WS /v1/audio/stream`) to the active
      * reachable Citta Node using strictly the `Authorization: Bearer` header.
      */

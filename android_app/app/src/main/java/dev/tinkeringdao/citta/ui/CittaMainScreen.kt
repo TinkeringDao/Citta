@@ -43,7 +43,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.tinkeringdao.citta.BuildConfig
 import dev.tinkeringdao.citta.brand.CittaTopBar
+import dev.tinkeringdao.citta.data.AppUpdateInfo
 import dev.tinkeringdao.citta.theme.LocalCittaPalette
 
 private fun MainTab.icon(): ImageVector = when (this) {
@@ -136,6 +138,14 @@ fun CittaMainScreen(
         ) {
             state.bannerMessage?.let { msg ->
                 CittaInlineBanner(msg)
+            }
+
+            state.availableUpdate?.let { update ->
+                CittaUpdateBanner(
+                    update = update,
+                    onDownload = { vm.openUpdateDownloadUrl() },
+                    onDismiss = { vm.dismissAvailableUpdate() },
+                )
             }
 
             when (state.activeTab) {
@@ -708,13 +718,105 @@ private fun NodeSettingsTab(state: CittaUiState, vm: CittaViewModel) {
         }
     }
 
+    CittaSection(
+        title = "App updates",
+        trailing = {
+            Text(
+                text = "v${BuildConfig.VERSION_NAME}",
+                color = palette.inkMuted,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+            )
+        },
+    ) {
+        CittaToggleRow(
+            title = "Check GitHub Releases daily",
+            subtitle = "Node version checks always run locally over LAN/Tailscale",
+            checked = state.autoCheckUpdates,
+            onCheckedChange = { vm.toggleAutoCheckUpdates(it) },
+        )
+        CittaHairline()
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CittaSecondaryButton(
+                text = if (state.isCheckingUpdates) "Checking..." else "Check for updates",
+                onClick = { vm.checkForUpdates(manual = true) },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            state.updateCheckNote?.let { note ->
+                Text(
+                    text = note,
+                    color = palette.inkSecondary,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+    }
+
     CittaSection(title = "About") {
         Text(
-            text = "Citta 1.0 under Apache License 2.0. Independent clean-room interoperability for Based Hardware Omi CV1 hardware and open-weight speech and language runtimes.",
+            text = "Citta ${BuildConfig.VERSION_NAME} under Apache License 2.0. Independent clean-room interoperability for Based Hardware Omi CV1 hardware and open-weight speech and language runtimes.",
             color = palette.inkMuted,
             fontSize = 12.sp,
             lineHeight = 18.sp,
             modifier = Modifier.padding(14.dp),
         )
+    }
+}
+
+@Composable
+private fun CittaUpdateBanner(
+    update: AppUpdateInfo,
+    onDownload: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalCittaPalette.current
+    val sourceLabel = if (update.source == "node") "Citta Node" else "GitHub Releases"
+    CittaSection(
+        title = "Update available: v${update.latestVersion}",
+        trailing = {
+            Text(
+                text = sourceLabel,
+                color = palette.accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        },
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "Installed v${BuildConfig.VERSION_NAME}. A newer Citta APK is available.",
+                color = palette.inkSecondary,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+            )
+            if (update.releaseNotes.isNotBlank()) {
+                Text(
+                    text = update.releaseNotes,
+                    color = palette.inkMuted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CittaPrimaryButton(
+                    text = "Download APK",
+                    onClick = onDownload,
+                    modifier = Modifier.weight(1f),
+                )
+                CittaSecondaryButton(
+                    text = "Later",
+                    onClick = onDismiss,
+                )
+            }
+        }
     }
 }

@@ -79,6 +79,24 @@ class SecurePrefs(context: Context) {
 
     fun isBleRelayEnabled(): Boolean = prefs.getBoolean(KEY_BLE_RELAY_ENABLED, false)
 
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
+    }
+
+    fun isAutoCheckUpdatesEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
+
+    fun setLastUpdateCheckMs(epochMs: Long) {
+        prefs.edit().putLong(KEY_LAST_UPDATE_CHECK_MS, epochMs).apply()
+    }
+
+    fun lastUpdateCheckMs(): Long = prefs.getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)
+
+    fun setDismissedUpdateVersion(version: String) {
+        prefs.edit().putString(KEY_DISMISSED_UPDATE_VERSION, version.trim()).apply()
+    }
+
+    fun dismissedUpdateVersion(): String = prefs.getString(KEY_DISMISSED_UPDATE_VERSION, "") ?: ""
+
     fun clearSession() {
         prefs.edit()
             .remove(KEY_TOKEN_CT)
@@ -119,5 +137,8 @@ class SecurePrefs(context: Context) {
         private const val KEY_ONBOARDED = "onboarded"
         private const val KEY_PAIRED_OMI_MAC = "paired_omi_mac"
         private const val KEY_BLE_RELAY_ENABLED = "ble_relay_enabled"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
+        private const val KEY_DISMISSED_UPDATE_VERSION = "dismissed_update_version"
     }
 }

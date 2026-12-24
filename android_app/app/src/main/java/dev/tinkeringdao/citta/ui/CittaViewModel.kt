@@ -9,7 +9,10 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import dev.tinkeringdao.citta.BuildConfig
 import dev.tinkeringdao.citta.ble.OmiRelayService
+import dev.tinkeringdao.citta.data.AppUpdateInfo
+import dev.tinkeringdao.citta.data.AppUpdatePolicy
 import dev.tinkeringdao.citta.data.CatalogModelDto
 import dev.tinkeringdao.citta.data.CittaEndpointPolicy
 import dev.tinkeringdao.citta.data.CittaRepository
@@ -112,10 +115,14 @@ data class CittaUiState(
     val explorerSampleInput: String = "Hey Citta, remind me to renew the passport next Tuesday",
     val explorerResult: ExplorerSandboxResult? = null,
 
-    // Feedback
+    // Feedback & App Updates
     val bannerMessage: String? = null,
     val isBusy: Boolean = false,
     val lastExportPreview: String? = null,
+    val availableUpdate: AppUpdateInfo? = null,
+    val autoCheckUpdates: Boolean = true,
+    val isCheckingUpdates: Boolean = false,
+    val updateCheckNote: String? = null,
 ) {
     companion object {
         val DEFAULT_MODELS = listOf(
@@ -135,6 +142,9 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = SecurePrefs(application)
     private val repo = CittaRepository()
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+    private var lastNodeVersion: String? = null
+    private var lastNodeReleasesUrl: String? = null
+    private var lastGithubUpdate: AppUpdateInfo? = null
 
     private val _state = MutableStateFlow(
         CittaUiState(
@@ -143,6 +153,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
             isPaired = !prefs.readDeviceToken().isNullOrBlank(),
             lanUrl = prefs.lanUrl(),
             tailscaleUrl = prefs.tailscaleUrl(),
+            autoCheckUpdates = prefs.isAutoCheckUpdatesEnabled(),
         )
     )
     val state: StateFlow<CittaUiState> = _state.asStateFlow()
@@ -176,6 +187,12 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
             refreshAll()
         } else {
             runExplorerFeature("wake_command", _state.value.explorerSampleInput)
+        }
+        if (prefs.isAutoCheckUpdatesEnabled()) {
+            val elapsed = System.currentTimeMillis() - prefs.lastUpdateCheckMs()
+            if (elapsed >= AppUpdatePolicy.CHECK_INTERVAL_MS) {
+                checkForUpdates(manual = false)
+            }
         }
     }
 
@@ -475,6 +492,9 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                 val (activeBase, statusObj) = repo.getJson(cur.lanUrl, cur.tailscaleUrl, token, "/v1/status")
                 val owner = statusObj["owner_name"]?.jsonPrimitive?.content ?: cur.ownerName
                 val node = statusObj["node_name"]?.jsonPrimitive?.content ?: cur.nodeName
+                lastNodeVersion = statusObj["version"]?.jsonPrimitive?.content
+                lastNodeReleasesUrl = statusObj["releases_url"]?.jsonPrimitive?.content
+                val resolvedUpdate = resolveVisibleUpdate(ignoreDismissed = false)
 
                 val memPath = if (cur.timelineWindow == "all") {
                     "/v1/memories?limit=100&order=desc"
@@ -534,6 +554,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                         todos = todos,
                         waitingOn = waiting,
                         catalogModels = models,
+                        availableUpdate = resolvedUpdate,
                     )
                 }
             } catch (e: Exception) {
@@ -790,6 +811,74 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                 bannerMessage = "Device token cleared from Android Keystore.",
             )
         }
+    }
+
+    fun toggleAutoCheckUpdates(enabled: Boolean) {
+        prefs.setAutoCheckUpdates(enabled)
+        _state.update { it.copy(autoCheckUpdates = enabled) }
+        if (enabled) {
+            val elapsed = System.currentTimeMillis() - prefs.lastUpdateCheckMs()
+            if (elapsed >= AppUpdatePolicy.CHECK_INTERVAL_MS) {
+                checkForUpdates(manual = false)
+            }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        viewModelScope.launch {
+            _state.update {
+                it.copy(
+                    isCheckingUpdates = true,
+                    updateCheckNote = if (manual) "Checking for updates..." else it.updateCheckNote,
+                )
+            }
+            val ghUpdate = repo.fetchLatestGitHubRelease(BuildConfig.VERSION_NAME)
+            prefs.setLastUpdateCheckMs(System.currentTimeMillis())
+            lastGithubUpdate = ghUpdate
+            val best = resolveVisibleUpdate(ignoreDismissed = manual)
+            _state.update { cur ->
+                cur.copy(
+                    isCheckingUpdates = false,
+                    availableUpdate = best,
+                    updateCheckNote = when {
+                        best != null -> "Update available: v${best.latestVersion} (installed v${BuildConfig.VERSION_NAME})"
+                        manual -> "Up to date (v${BuildConfig.VERSION_NAME})"
+                        else -> cur.updateCheckNote
+                    },
+                )
+            }
+        }
+    }
+
+    fun dismissAvailableUpdate() {
+        val ver = _state.value.availableUpdate?.latestVersion ?: return
+        prefs.setDismissedUpdateVersion(ver)
+        _state.update { it.copy(availableUpdate = null) }
+    }
+
+    fun openUpdateDownloadUrl() {
+        val rawUrl = _state.value.availableUpdate?.downloadUrl ?: AppUpdatePolicy.RELEASES_PAGE_URL
+        val safeUrl = AppUpdatePolicy.sanitizeReleaseUrl(rawUrl)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { getApplication<Application>().startActivity(intent) }
+            .onFailure { err ->
+                _state.update { it.copy(bannerMessage = "Could not open releases page: ${err.message}") }
+            }
+    }
+
+    private fun resolveVisibleUpdate(ignoreDismissed: Boolean): AppUpdateInfo? {
+        val candidate = AppUpdatePolicy.selectBestUpdate(
+            installedVersion = BuildConfig.VERSION_NAME,
+            nodeVersion = lastNodeVersion,
+            nodeReleaseUrl = lastNodeReleasesUrl,
+            githubUpdate = lastGithubUpdate,
+        ) ?: return null
+        if (!ignoreDismissed && prefs.dismissedUpdateVersion() == candidate.latestVersion) {
+            return null
+        }
+        return candidate
     }
 
     private fun featureTitle(id: String): String = when (id) {
