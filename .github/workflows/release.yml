@@ -49,7 +49,6 @@ jobs:
         with:
           java-version: "17"
           distribution: "temurin"
-          cache: gradle
 
       - name: Run Android unit tests and build APK
         working-directory: android_app
