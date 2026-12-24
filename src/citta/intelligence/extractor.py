@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 import httpx
 
 from citta.config import NodeSettings
+from citta.intelligence.claim_verifier import filter_verified_todos, verify_todo_claim
 from citta.security import safe_egress_request
 
 logger = logging.getLogger(__name__)
@@ -433,7 +434,7 @@ def extract_deterministic(
 ) -> ExtractionResult:
     """Fast, zero-hallucination deterministic extraction for wake commands and explicit reminders."""
     result = ExtractionResult()
-    if speaker.strip().lower() == "listening":
+    if speaker.strip().lower() in {"listening", "media"}:
         # Never turn background TV/podcast audio into personal Action Items
         return result
 
@@ -669,7 +670,15 @@ async def extract_with_llm(
         wake_phrases=settings.wake_phrases,
         english_reading=english_reading,
     )
-    if speaker.strip().lower() == "listening" or settings.llm_mode == "disabled":
+    if det.todos:
+        det.todos = filter_verified_todos(
+            det.todos,
+            speaker=speaker,
+            owner_name=settings.owner_name,
+            is_command=bool(det.wake_command),
+            rejected_examples=rejected_tasks,
+        )
+    if speaker.strip().lower() in {"listening", "media"} or settings.llm_mode == "disabled":
         return det
 
     endpoint = ""
@@ -809,6 +818,16 @@ async def extract_with_llm(
                     continue
                 is_cmd_todo = bool(det.wake_command and is_quote_grounded(quote, det.wake_command, threshold=0.5))
                 if not is_valid_action_item(title_txt, quote, is_command=is_cmd_todo):
+                    continue
+                claim = verify_todo_claim(
+                    title_txt,
+                    source_quote=quote,
+                    speaker=speaker,
+                    owner_name=settings.owner_name,
+                    is_command=is_cmd_todo,
+                    rejected_examples=rejected_tasks,
+                )
+                if not claim.keep:
                     continue
                 if is_quote_grounded(quote, source_text):
                     out.todos.append(

@@ -1,5 +1,11 @@
 """Public intelligence facade for Citta."""
 
+from citta.intelligence.claim_verifier import (
+    ClaimVerdict,
+    filter_verified_todos,
+    matches_rejected_feedback,
+    verify_todo_claim,
+)
 from citta.intelligence.extractor import (
     ExtractionResult,
     condense_action_item_title,
@@ -23,6 +29,7 @@ from citta.intelligence.summarizer import (
 )
 
 __all__ = [
+    "ClaimVerdict",
     "ExtractionResult",
     "StructuredSummary",
     "chunk_transcript_by_tokens",
@@ -31,6 +38,7 @@ __all__ = [
     "estimate_prompt_tokens",
     "extract_deterministic",
     "extract_with_llm",
+    "filter_verified_todos",
     "format_structured_overview",
     "format_task_feedback_prompt",
     "is_broadcast_or_podcast_transcript",
@@ -38,6 +46,8 @@ __all__ = [
     "is_valid_action_item",
     "is_valid_durable_memory",
     "is_valid_person_name",
+    "matches_rejected_feedback",
     "summarize_long_transcript",
     "synthesize_ask_answer",
+    "verify_todo_claim",
 ]
