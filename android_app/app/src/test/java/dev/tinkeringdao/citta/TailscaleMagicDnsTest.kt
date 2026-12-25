@@ -1,6 +1,7 @@
 package dev.tinkeringdao.citta
 
 import dev.tinkeringdao.citta.data.TailscaleMagicDns
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,13 +27,13 @@ class TailscaleMagicDnsTest {
             write(resp)
             // Answer 1: pointer 0xC00C -> 198.51.100.10 (public Funnel-like IP)
             write(byteArrayOf(0xC0.toByte(), 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 198.toByte(), 51, 100, 10))
-            // Answer 2: pointer 0xC00C -> 100.64.1.2 (Tailnet CGNAT)
+            // Answer 2: pointer 0xC00C -> Tailnet CGNAT test address
             write(byteArrayOf(0xC0.toByte(), 0x0C, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, 0x04, 100, 64, 1, 2))
         }.toByteArray()
 
         val parsed = TailscaleMagicDns.parseDnsAResponse(host, fullResp, fullResp.size, txId)
         assertEquals(2, parsed.size)
-        assertEquals("100.64.1.2", parsed[0].hostAddress)
+        assertArrayEquals(byteArrayOf(100, 64, 1, 2), parsed[0].address)
         assertEquals(host, parsed[0].hostName)
         assertTrue(TailscaleMagicDns.isTailnetCgnat(parsed[0]))
         assertEquals("198.51.100.10", parsed[1].hostAddress)

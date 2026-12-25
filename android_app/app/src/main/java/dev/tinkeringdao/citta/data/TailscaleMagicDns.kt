@@ -8,12 +8,12 @@ import java.net.InetAddress
 import java.security.SecureRandom
 
 /**
- * Direct Quad100 (`100.100.100.100:53`) RFC 1035 resolver for `*.ts.net` hostnames.
+ * Direct Quad100 MagicDNS (port 53) RFC 1035 resolver for `*.ts.net` hostnames.
  *
  * When a Tailscale node enables Funnel on port 443/8443, public DNS publishes Funnel ingress IPs
  * that drop private Tailscale Serve ports (e.g. `:8444`). Android's default Private DNS (DoT)
- * bypasses VPN DNS and hits public DNS instead of MagicDNS. Querying `100.100.100.100:53` directly
- * inside the Tailscale tunnel resolves the true private `100.64.0.0/10` Tailnet IP while keeping
+ * bypasses VPN DNS and hits public DNS instead of MagicDNS. Querying Tailscale's Quad100 resolver
+ * directly inside the tunnel resolves the true private RFC 6598 Tailnet CGNAT address while keeping
  * strict TLS SNI + Let's Encrypt X.509 hostname verification intact.
  */
 object TailscaleMagicDns : Dns {
