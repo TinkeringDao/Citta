@@ -158,6 +158,52 @@ class CittaStore:
                     PRIMARY KEY (ring_id, start_seq, end_seq),
                     FOREIGN KEY(episode_id) REFERENCES episodes(id) ON DELETE SET NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS device_telemetry_samples (
+                    sample_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_utc INTEGER NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'phone_relay',
+                    ble_connected INTEGER NOT NULL DEFAULT 0,
+                    is_charging INTEGER NOT NULL DEFAULT 0,
+                    battery_level INTEGER,
+                    battery_mv INTEGER,
+                    rssi INTEGER,
+                    rtc_drift_sec INTEGER,
+                    ring_unread_records INTEGER,
+                    ring_write_seq INTEGER,
+                    ring_capacity_packets INTEGER,
+                    ring_dropped_packets INTEGER,
+                    audio_rms_dbfs REAL,
+                    speech_sec REAL NOT NULL DEFAULT 0.0,
+                    silence_sec REAL NOT NULL DEFAULT 0.0,
+                    uptime_sec INTEGER,
+                    reset_cause INTEGER,
+                    mic_overrun_count INTEGER,
+                    ble_tx_drop_count INTEGER,
+                    storage_error_count INTEGER,
+                    conn_interval_ms REAL,
+                    tx_phy TEXT,
+                    boot_count INTEGER,
+                    safe_mode_active INTEGER,
+                    last_fatal INTEGER,
+                    firmware_revision TEXT
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_dev_telem_ts ON device_telemetry_samples(ts_utc DESC);
+
+                CREATE TABLE IF NOT EXISTS device_lifecycle_events (
+                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_utc INTEGER NOT NULL,
+                    end_utc INTEGER,
+                    event_type TEXT NOT NULL,
+                    severity TEXT NOT NULL DEFAULT 'info',
+                    title TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    meta_json TEXT NOT NULL DEFAULT '{}'
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_dev_events_ts ON device_lifecycle_events(ts_utc DESC);
+                CREATE INDEX IF NOT EXISTS idx_dev_events_type_ts ON device_lifecycle_events(event_type, ts_utc DESC);
                 """
             )
             if self.sqlite_vec_enabled:
@@ -1180,6 +1226,8 @@ class CittaStore:
                 DELETE FROM episodes_fts;
                 DELETE FROM voiceprints;
                 DELETE FROM ring_batches;
+                DELETE FROM device_telemetry_samples;
+                DELETE FROM device_lifecycle_events;
                 """
             )
             if self.sqlite_vec_enabled:
@@ -1187,3 +1235,207 @@ class CittaStore:
                     conn.execute("DELETE FROM memories_vec")
                 except sqlite3.OperationalError:
                     pass
+
+    # ------------------------------------------------------------------
+    # Hardware Telemetry & Lifecycle Events
+    # ------------------------------------------------------------------
+    def insert_telemetry_sample(self, sample: dict[str, Any]) -> int:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO device_telemetry_samples (
+                    ts_utc, source, ble_connected, is_charging, battery_level, battery_mv,
+                    rssi, rtc_drift_sec, ring_unread_records, ring_write_seq,
+                    ring_capacity_packets, ring_dropped_packets, audio_rms_dbfs,
+                    speech_sec, silence_sec, uptime_sec, reset_cause,
+                    mic_overrun_count, ble_tx_drop_count, storage_error_count,
+                    conn_interval_ms, tx_phy, boot_count, safe_mode_active,
+                    last_fatal, firmware_revision
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(sample["ts_utc"]),
+                    str(sample.get("source") or "phone_relay"),
+                    1 if sample.get("ble_connected") else 0,
+                    1 if sample.get("is_charging") else 0,
+                    sample.get("battery_level"),
+                    sample.get("battery_mv"),
+                    sample.get("rssi"),
+                    sample.get("rtc_drift_sec"),
+                    sample.get("ring_unread_records"),
+                    sample.get("ring_write_seq"),
+                    sample.get("ring_capacity_packets"),
+                    sample.get("ring_dropped_packets"),
+                    sample.get("audio_rms_dbfs"),
+                    float(sample.get("speech_sec") or 0.0),
+                    float(sample.get("silence_sec") or 0.0),
+                    sample.get("uptime_sec"),
+                    sample.get("reset_cause"),
+                    sample.get("mic_overrun_count"),
+                    sample.get("ble_tx_drop_count"),
+                    sample.get("storage_error_count"),
+                    sample.get("conn_interval_ms"),
+                    sample.get("tx_phy"),
+                    sample.get("boot_count"),
+                    None if sample.get("safe_mode_active") is None else (1 if sample["safe_mode_active"] else 0),
+                    None if sample.get("last_fatal") is None else (1 if sample["last_fatal"] else 0),
+                    sample.get("firmware_revision"),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def list_telemetry_samples(self, since_utc: int, limit: int = 12000) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM device_telemetry_samples
+                WHERE ts_utc >= ?
+                ORDER BY ts_utc DESC, sample_id DESC
+                LIMIT ?
+                """,
+                (int(since_utc), max(1, int(limit))),
+            ).fetchall()
+            return [dict(r) for r in reversed(rows)]
+
+    def get_latest_telemetry_sample(self) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM device_telemetry_samples ORDER BY ts_utc DESC, sample_id DESC LIMIT 1"
+            ).fetchone()
+            return dict(row) if row is not None else None
+
+    def insert_lifecycle_event(
+        self,
+        *,
+        ts_utc: int,
+        event_type: str,
+        title: str,
+        detail: str = "",
+        severity: str = "info",
+        end_utc: int | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> int:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO device_lifecycle_events (
+                    ts_utc, end_utc, event_type, severity, title, detail, meta_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(ts_utc),
+                    int(end_utc) if end_utc is not None else None,
+                    str(event_type),
+                    str(severity or "info"),
+                    str(title),
+                    str(detail or ""),
+                    json.dumps(meta or {}, ensure_ascii=False),
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def get_latest_lifecycle_event_by_type(self, event_type: str, before_utc: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT event_id, ts_utc, end_utc, event_type, severity, title, detail, meta_json
+                FROM device_lifecycle_events
+                WHERE event_type = ? AND COALESCE(end_utc, ts_utc) <= ?
+                ORDER BY COALESCE(end_utc, ts_utc) DESC, event_id DESC
+                LIMIT 1
+                """,
+                (str(event_type), int(before_utc)),
+            ).fetchone()
+            if row is None:
+                return None
+            item = dict(row)
+            try:
+                item["meta"] = json.loads(str(item.pop("meta_json") or "{}"))
+            except Exception:
+                item["meta"] = {}
+            return item
+
+    def update_recent_lifecycle_event_detail(
+        self,
+        event_type: str,
+        ts_utc: int,
+        detail: str,
+        severity: str,
+        tolerance_sec: int = 15,
+    ) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT event_id FROM device_lifecycle_events
+                WHERE event_type = ? AND ABS(ts_utc - ?) <= ?
+                ORDER BY event_id DESC LIMIT 1
+                """,
+                (str(event_type), int(ts_utc), int(tolerance_sec)),
+            ).fetchone()
+            if row is None:
+                return False
+            conn.execute(
+                "UPDATE device_lifecycle_events SET detail = ?, severity = ? WHERE event_id = ?",
+                (str(detail), str(severity), int(row["event_id"])),
+            )
+            return True
+
+    def has_lifecycle_event_in_span(
+        self,
+        event_type: str,
+        ts_utc: int,
+        end_utc: int | None = None,
+        tolerance_sec: int = 120,
+    ) -> bool:
+        with self._connect() as conn:
+            if end_utc is not None:
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM device_lifecycle_events
+                    WHERE event_type = ?
+                      AND ABS(ts_utc - ?) <= ?
+                      AND (end_utc IS NULL OR ABS(end_utc - ?) <= ?)
+                    LIMIT 1
+                    """,
+                    (str(event_type), int(ts_utc), int(tolerance_sec), int(end_utc), int(tolerance_sec)),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM device_lifecycle_events
+                    WHERE event_type = ?
+                      AND ABS(ts_utc - ?) <= ?
+                    LIMIT 1
+                    """,
+                    (str(event_type), int(ts_utc), int(tolerance_sec)),
+                ).fetchone()
+            return row is not None
+
+    def list_lifecycle_events(self, since_utc: int, limit: int = 80) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT event_id, ts_utc, end_utc, event_type, severity, title, detail, meta_json
+                FROM device_lifecycle_events
+                WHERE ts_utc >= ? OR (end_utc IS NOT NULL AND end_utc >= ?)
+                ORDER BY ts_utc DESC, event_id DESC
+                LIMIT ?
+                """,
+                (int(since_utc), int(since_utc), max(1, int(limit))),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                item = dict(r)
+                try:
+                    item["meta"] = json.loads(str(item.pop("meta_json") or "{}"))
+                except Exception:
+                    item["meta"] = {}
+                out.append(item)
+            return out
+
+    def prune_old_telemetry(self, older_than_days: int = 30) -> tuple[int, int]:
+        cutoff = int(time.time()) - max(1, int(older_than_days)) * 86400
+        with self._lock, self._connect() as conn:
+            c1 = conn.execute("DELETE FROM device_telemetry_samples WHERE ts_utc < ?", (cutoff,)).rowcount
+            c2 = conn.execute("DELETE FROM device_lifecycle_events WHERE ts_utc < ?", (cutoff,)).rowcount
+            return int(c1 or 0), int(c2 or 0)
