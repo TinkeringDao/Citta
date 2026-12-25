@@ -193,6 +193,7 @@ class CittaRepository(
     private val json: Json = Json { ignoreUnknownKeys = true; coerceInputValues = true },
 ) {
     private val client = OkHttpClient.Builder()
+        .dns(TailscaleMagicDns)
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -200,6 +201,7 @@ class CittaRepository(
         .build()
 
     private val probeClient = OkHttpClient.Builder()
+        .dns(TailscaleMagicDns)
         .connectTimeout(1500, TimeUnit.MILLISECONDS)
         .readTimeout(3000, TimeUnit.MILLISECONDS)
         .writeTimeout(3000, TimeUnit.MILLISECONDS)
@@ -207,6 +209,7 @@ class CittaRepository(
         .build()
 
     private val streamClient = OkHttpClient.Builder()
+        .dns(TailscaleMagicDns)
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)

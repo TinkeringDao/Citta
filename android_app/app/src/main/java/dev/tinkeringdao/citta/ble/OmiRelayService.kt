@@ -127,6 +127,7 @@ class OmiRelayService : Service() {
     private var supervisorJob: Job? = null
     private var gatt: BluetoothGatt? = null
     private var gattConnectStartedMs: Long = 0L
+    private var gattAutoConnectPending: Boolean = false
     private var liveWs: WebSocket? = null
 
     @Volatile
@@ -173,24 +174,39 @@ class OmiRelayService : Service() {
             }
 
             ACTION_SYNC_RING_NOW -> {
-                if (gatt != null) {
-                    scope.launch { drainAllRingRecords() }
+                if (hasBlePermissions()) {
+                    promoteToForeground("Syncing Omi SD card...")
+                    startSupervisorIfNeeded()
+                    scope.launch {
+                        if (OmiRelayStateHolder.state.value.bleConnected && gatt != null) {
+                            drainAllRingRecords()
+                        } else {
+                            Log.i(TAG, "ACTION_SYNC_RING_NOW while disconnected — forcing fresh BLE scan & reconnect")
+                            disconnectGatt("Reconnecting to sync SD...")
+                            scanAndConnect(prefs.pairedOmiMac())
+                        }
+                    }
                 } else {
-                    OmiRelayStateHolder.update { it.copy(statusNote = "Connect Omi CV1 first to sync SD card") }
+                    OmiRelayStateHolder.update { it.copy(statusNote = "Bluetooth permissions required") }
                 }
                 return START_STICKY
             }
 
             ACTION_FIND_PENDANT -> {
-                if (gatt != null) {
+                if (hasBlePermissions()) {
                     scope.launch {
-                        val ok = triggerHaptic(3)
-                        OmiRelayStateHolder.update {
-                            it.copy(statusNote = if (ok) "Haptic buzz sent to pendant" else "Haptic command failed")
+                        if (OmiRelayStateHolder.state.value.bleConnected && gatt != null) {
+                            val ok = triggerHaptic(3)
+                            OmiRelayStateHolder.update {
+                                it.copy(statusNote = if (ok) "Haptic buzz sent to pendant" else "Haptic command failed")
+                            }
+                        } else {
+                            disconnectGatt("Reconnecting to find pendant...")
+                            scanAndConnect(prefs.pairedOmiMac())
                         }
                     }
                 } else {
-                    OmiRelayStateHolder.update { it.copy(statusNote = "Connect Omi CV1 first to buzz pendant") }
+                    OmiRelayStateHolder.update { it.copy(statusNote = "Bluetooth permissions required") }
                 }
                 return START_STICKY
             }
@@ -218,7 +234,15 @@ class OmiRelayService : Service() {
                     return START_NOT_STICKY
                 }
                 prefs.setBleRelayEnabled(true)
+                val alreadyRunning = supervisorJob?.isActive == true
                 startSupervisorIfNeeded()
+                if (alreadyRunning && !OmiRelayStateHolder.state.value.bleConnected) {
+                    scope.launch {
+                        Log.i(TAG, "ACTION_START_RELAY while disconnected — resetting stuck GATT & rescanning")
+                        disconnectGatt("Restarting BLE scan...")
+                        scanAndConnect(prefs.pairedOmiMac())
+                    }
+                }
                 return START_STICKY
             }
         }
@@ -350,12 +374,19 @@ class OmiRelayService : Service() {
                 }
 
                 val curState = OmiRelayStateHolder.state.value
-                // Watchdog: reset stalled connectGatt() attempts after 12s so BLE never wedges
-                if (!curState.bleConnected && gatt != null && gattConnectStartedMs > 0L &&
+                // Watchdog 1: reset stalled direct connectGatt(autoConnect=false) attempts after 12s
+                if (!curState.bleConnected && gatt != null && !gattAutoConnectPending && gattConnectStartedMs > 0L &&
                     (System.currentTimeMillis() - gattConnectStartedMs) > 12_000L
                 ) {
-                    Log.w(TAG, "GATT connect watchdog expired (>12s); resetting and rescanning")
+                    Log.w(TAG, "GATT direct-connect watchdog expired (>12s); resetting and rescanning")
                     disconnectGatt("Reconnect timeout, rescanning...")
+                }
+                // Watchdog 2: recycle idle autoConnect=true GATT handles every 30s to run a fresh active BLE scan
+                if (!curState.bleConnected && gatt != null && gattAutoConnectPending && gattConnectStartedMs > 0L &&
+                    (System.currentTimeMillis() - gattConnectStartedMs) >= 30_000L
+                ) {
+                    Log.i(TAG, "Recycling 30s idle autoConnect GATT handle to run fresh active BLE scan")
+                    disconnectGatt("Refreshing BLE scan...")
                 }
 
                 if (!curState.bleConnected && gatt == null && !isScanning) {
@@ -413,6 +444,7 @@ class OmiRelayService : Service() {
         runCatching { gatt?.close() }
         gatt = null
         gattConnectStartedMs = 0L
+        gattAutoConnectPending = false
         audioAssembler.reset()
         ringAssembler.clear()
         OmiRelayStateHolder.update {
@@ -478,8 +510,8 @@ class OmiRelayService : Service() {
     private fun tryDirectFallbackConnect(adapter: BluetoothAdapter, mac: String) {
         if (mac.isBlank() || !BluetoothAdapter.checkBluetoothAddress(mac)) return
         val dev = runCatching { adapter.getRemoteDevice(mac) }.getOrNull() ?: return
-        Log.i(TAG, "No advert matched; attempting direct connectGatt to paired device")
-        connectDevice(dev)
+        Log.i(TAG, "No advert matched; attempting autoConnect fallback to paired device")
+        connectDevice(dev, autoConnect = true)
     }
 
     private fun stopBleScan() {
@@ -514,21 +546,23 @@ class OmiRelayService : Service() {
         }
     }
 
-    private fun connectDevice(device: BluetoothDevice) {
+    private fun connectDevice(device: BluetoothDevice, autoConnect: Boolean = false) {
         if (gatt != null || !hasBlePermissions()) return
         gattConnectStartedMs = System.currentTimeMillis()
+        gattAutoConnectPending = autoConnect
         OmiRelayStateHolder.update {
             it.copy(
                 deviceMac = device.address.uppercase(),
-                statusNote = "Connecting to Omi CV1...",
+                statusNote = if (autoConnect) "Waiting for Omi CV1..." else "Connecting to Omi CV1...",
             )
         }
-        gatt = device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        gatt = device.connectGatt(this, autoConnect, gattCallback, BluetoothDevice.TRANSPORT_LE)
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             gattConnectStartedMs = 0L
+            gattAutoConnectPending = false
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
                 OmiRelayStateHolder.update {
                     it.copy(
