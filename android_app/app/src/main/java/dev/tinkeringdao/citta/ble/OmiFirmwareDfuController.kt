@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.content.Context
 import android.util.Log
+import dev.tinkeringdao.citta.BuildConfig
 import io.runtime.mcumgr.McuMgrTransport
 import io.runtime.mcumgr.ble.DefaultMcuMgrUuidConfig
 import io.runtime.mcumgr.ble.McuMgrBleTransport
@@ -12,6 +13,8 @@ import io.runtime.mcumgr.dfu.FirmwareUpgradeController
 import io.runtime.mcumgr.dfu.mcuboot.FirmwareUpgradeManager
 import io.runtime.mcumgr.dfu.mcuboot.model.ImageSet
 import io.runtime.mcumgr.exception.McuMgrException
+import io.runtime.mcumgr.managers.DefaultManager
+import io.runtime.mcumgr.managers.ImageManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -46,14 +49,42 @@ sealed class OtaFlashOutcome {
  * - Strictly targets MCUboot app image index 0 (`slot0`/`slot1`), NEVER mutates MCUboot.
  * - Verifies ZIP SHA-256, valid `manifest.json` (`image_index == 0`), MCUboot magic (`0x96F3B83D`),
  *   and CV1 max partition size (`941,568 B`).
- * - Uses `Mode.TEST_ONLY` so CV1's own 60-second `safe_mode` boot confirmation governs commit/rollback
- *   and `OmiRelayService` cleanly distinguishes `FIRMWARE_OTA_COMPLETED` vs `FIRMWARE_OTA_HELD_BOOTLOADER`.
+ * - Uses `Mode.CONFIRM_ONLY` matching CV1's overwrite-only MCUboot (`CONFIG_BOOT_UPGRADE_ONLY=y`,
+ *   bootloader mode=2) and Based Hardware's verified `image-upload --mode confirm` flow.
  * - Bounds transfer with a 4-minute watchdog and ALWAYS cancels `manager` and releases `transport` in `finally`.
  */
 object OmiFirmwareDfuController {
     private const val TAG = "OmiDfu"
     private const val CV1_MAX_APP_SLOT_BYTES = 0xE5E00 // 941,568 bytes (pm_static.yml)
-    private const val DFU_TIMEOUT_MS = 4 * 60 * 1000L
+    private const val DFU_TIMEOUT_MS = 6 * 60 * 1000L
+    const val MIN_BATTERY_PCT_ON_BATTERY = 30
+
+    /**
+     * Returns null when safe to flash, or a plain-English block reason.
+     *
+     * FW 3.0.21 freezes its reported battery percentage (`soc_frozen = true`) at the last
+     * off-charger sample for as long as the pendant remains docked on USB-C power. Allowing
+     * OTA whenever `isCharging == true` avoids deadlocking updates on docked pendants while
+     * still enforcing the 30% minimum on internal battery alone.
+     */
+    fun checkBatterySafeForOta(
+        batteryLevel: Int?,
+        isCharging: Boolean,
+        requireKnownLevel: Boolean = false,
+    ): String? {
+        if (isCharging) return null
+        if (batteryLevel == null) {
+            return if (requireKnownLevel) {
+                "Blocked: waiting for live pendant battery reading before OTA"
+            } else {
+                null
+            }
+        }
+        if (batteryLevel < MIN_BATTERY_PCT_ON_BATTERY) {
+            return "Blocked: battery $batteryLevel% < ${MIN_BATTERY_PCT_ON_BATTERY}% safety minimum (dock on magnetic USB-C charger or charge to >=${MIN_BATTERY_PCT_ON_BATTERY}%)"
+        }
+        return null
+    }
 
     fun sha256Hex(bytes: ByteArray): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -199,10 +230,12 @@ object OmiFirmwareDfuController {
     ): OtaFlashOutcome = withContext(Dispatchers.IO) {
         val resultDeferred = CompletableDeferred<OtaFlashOutcome>()
         val transport = object : McuMgrBleTransport(context.applicationContext, device) {
-            override fun getMinLogPriority(): Int = Log.VERBOSE
+            override fun getMinLogPriority(): Int = if (BuildConfig.DEBUG) Log.DEBUG else Log.INFO
 
             override fun log(priority: Int, message: String) {
-                Log.println(priority.coerceIn(Log.VERBOSE, Log.ASSERT), TAG, message)
+                if (priority >= getMinLogPriority()) {
+                    Log.println(priority.coerceIn(Log.VERBOSE, Log.ASSERT), TAG, message)
+                }
             }
 
             override fun isAdditionalServiceSupported(gatt: BluetoothGatt): Boolean {
@@ -218,7 +251,7 @@ object OmiFirmwareDfuController {
                 return true
             }
         }.apply {
-            setLoggingEnabled(true)
+            setLoggingEnabled(BuildConfig.DEBUG)
         }
         var lastReportedPct = -1
 
@@ -238,16 +271,16 @@ object OmiFirmwareDfuController {
                         onProgress("validating", 2, "Validating external NOR slot1...")
                     FirmwareUpgradeManager.State.UPLOAD ->
                         onProgress("uploading", 5, "Uploading ${image.fileName} (${image.binary.size / 1024} KB)...")
-                    FirmwareUpgradeManager.State.TEST ->
-                        onProgress("testing", 95, "Marking slot1 image pending for MCUboot test boot...")
+                    FirmwareUpgradeManager.State.CONFIRM ->
+                        onProgress("confirming", 96, "Confirming slot1 image for MCUboot overwrite...")
                     FirmwareUpgradeManager.State.RESET ->
-                        onProgress("resetting", 98, "Rebooting pendant into MCUboot swap...")
+                        onProgress("resetting", 98, "Rebooting pendant into MCUboot overwrite...")
                     else -> Unit
                 }
             }
 
             override fun onUpgradeCompleted() {
-                Log.i(TAG, "MCUmgr DFU TEST_ONLY upload & reset completed (${image.binary.size} B)")
+                Log.i(TAG, "MCUmgr DFU CONFIRM_ONLY upload & reset completed (${image.binary.size} B)")
                 onProgress("verifying", 99, "Pendant rebooting for MCUboot NOR swap (~20s)...")
                 resultDeferred.complete(OtaFlashOutcome.UploadedAndReset(image.binary.size))
             }
@@ -303,9 +336,9 @@ object OmiFirmwareDfuController {
             Log.i(TAG, "MCUmgr GATT connected; settling 1800ms for CV1 SPI3 SD rail & mount...")
             delay(1800L)
 
-            // TEST_ONLY: lets CV1's 60s safe_mode trial window confirm/rollback safely and avoids
-            // premature reconnect failures during CV1's 15-25s 10 MHz SPI NOR MCUboot swap.
-            manager.setMode(FirmwareUpgradeManager.Mode.TEST_ONLY)
+            // CONFIRM_ONLY matches CV1's overwrite-only MCUboot (`mode=2`, CONFIG_BOOT_UPGRADE_ONLY=y)
+            // and Based Hardware's jig-verified `image-upload --mode confirm` command.
+            manager.setMode(FirmwareUpgradeManager.Mode.CONFIRM_ONLY)
             val settings = FirmwareUpgradeManager.Settings.Builder()
                 .setEstimatedSwapTime(0)
                 .setEraseAppSettings(false)
@@ -320,6 +353,56 @@ object OmiFirmwareDfuController {
             OtaFlashOutcome.Failed("MCUmgr exception: ${t.message}")
         } finally {
             runCatching { manager.cancel() }
+            runCatching { transport.release() }
+        }
+    }
+
+    /**
+     * Inspects MCUboot slots and erases secondary external NOR `slot1` (`W25Q16` on shared `SPI3`)
+     * so a rejected `Mode.CONFIRM_ONLY` image trailer never re-triggers factory MCUboot `SPI3`
+     * contention on subsequent reboots. Never touches active internal `slot0` or SD NAND.
+     */
+    suspend fun eraseSecondarySlot1(
+        context: Context,
+        device: BluetoothDevice,
+        eraseBeforeReset: Boolean = false,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val transport = McuMgrBleTransport(context.applicationContext, device)
+        try {
+            val connectedDeferred = CompletableDeferred<Result<Unit>>()
+            transport.connect(object : McuMgrTransport.ConnectionCallback {
+                override fun onConnected() {
+                    connectedDeferred.complete(Result.success(Unit))
+                }
+
+                override fun onDeferred() {
+                    connectedDeferred.complete(Result.success(Unit))
+                }
+
+                override fun onError(error: Throwable) {
+                    connectedDeferred.complete(Result.failure(error))
+                }
+            })
+            val connRes = withTimeoutOrNull(12_000L) { connectedDeferred.await() }
+                ?: return@withContext Result.failure(IllegalStateException("MCUmgr connect timed out"))
+            connRes.getOrElse { return@withContext Result.failure(it) }
+
+            var summary = "clean_os_reset"
+            if (eraseBeforeReset) {
+                delay(1800L)
+                val imgMgr = ImageManager(transport)
+                val eraseResp = runCatching { imgMgr.erase() }.getOrNull()
+                summary = "erased_slot1_rc=${eraseResp?.rc ?: -1}"
+            } else {
+                delay(400L)
+            }
+            val osResp = DefaultManager(transport).reset()
+            Log.i(TAG, "DefaultManager.reset() rc=${osResp.rc} ($summary)")
+            Result.success("Rebooted pendant cleanly ($summary, reset_rc=${osResp.rc})")
+        } catch (t: Throwable) {
+            Log.w(TAG, "eraseSecondarySlot1/reset failed: ${t.message}", t)
+            Result.failure(t)
+        } finally {
             runCatching { transport.release() }
         }
     }

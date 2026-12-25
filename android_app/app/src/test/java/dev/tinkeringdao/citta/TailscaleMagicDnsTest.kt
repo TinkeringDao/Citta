@@ -42,6 +42,9 @@ class TailscaleMagicDnsTest {
         // Wrong TXID must be rejected
         assertTrue(TailscaleMagicDns.parseDnsAResponse(host, fullResp, fullResp.size, txId xor 1).isEmpty())
 
+        // Spoofed/mismatched hostname must be rejected by strict QNAME + RR owner check
+        assertTrue(TailscaleMagicDns.parseDnsAResponse("other.example.ts.net", fullResp, fullResp.size, txId).isEmpty())
+
         // Self-referencing DNS pointer loop must terminate safely
         val loopResp = byteArrayOf(
             0x42, 0xA1.toByte(), 0x81.toByte(), 0x80.toByte(),

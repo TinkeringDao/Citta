@@ -2,6 +2,8 @@ package dev.tinkeringdao.citta
 
 import dev.tinkeringdao.citta.ble.OmiFirmwareDfuController
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -96,5 +98,18 @@ class OmiFirmwareDfuTest {
         assertEquals(0, extracted.imageIndex)
         assertEquals("omi.signed.bin", extracted.fileName)
         assertEquals(16384, extracted.binary.size)
+    }
+
+    @Test
+    fun checkBatterySafeForOta_allowsDockedChargingDespiteFrozenSoc() {
+        assertNull(OmiFirmwareDfuController.checkBatterySafeForOta(batteryLevel = 1, isCharging = true))
+        assertNull(OmiFirmwareDfuController.checkBatterySafeForOta(batteryLevel = null, isCharging = true, requireKnownLevel = true))
+        assertNull(OmiFirmwareDfuController.checkBatterySafeForOta(batteryLevel = 30, isCharging = false))
+        assertNull(OmiFirmwareDfuController.checkBatterySafeForOta(batteryLevel = null, isCharging = false))
+        assertNotNull(OmiFirmwareDfuController.checkBatterySafeForOta(batteryLevel = null, isCharging = false, requireKnownLevel = true))
+
+        val blocked = OmiFirmwareDfuController.checkBatterySafeForOta(batteryLevel = 29, isCharging = false)
+        assertNotNull(blocked)
+        assertTrue(blocked!!.contains("30%"))
     }
 }

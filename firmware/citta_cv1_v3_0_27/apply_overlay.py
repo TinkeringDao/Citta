@@ -2,7 +2,9 @@
 """Idempotently overlay Citta 3.0.27-citta IMU & Wi-Fi 6 sources onto BasedHardware/omi v3.0.26.
 
 Never modifies main.c, pm_static.yml, bootloader/, sysbuild.*, transport_start_safe(), or push_to_gatt().
-Defers &qspi and &nrf70 in app.overlay + safe_mode_devices.c so Safe Mode never touches nRF7002.
+nRF7002 (wlan0) uses CONFIG_NRF_WIFI_IF_AUTO_START=n (NET_IF_NO_AUTO_START), keeping QSPI & BUCKEN/IOVDD at 0 uA
+until an explicit BLE scan request; never add wlan0 to safe_mode_devices.c because NET_DEVICE_DT_INST_DEFINE
+does not emit into Zephyr's __deferred_init_list.
 """
 
 from __future__ import annotations
@@ -65,24 +67,46 @@ endif()
         sentinel="src/citta_imu.c",
     )
 
-    # 4. Safe-mode boot isolation for nRF7002 Wi-Fi radio: defer &wlan0 init until safe_mode_devices_init()
-    _patch_once(
-        omi_dir / "app.overlay",
-        "&lsm6ds3tr_c { zephyr,deferred-init; };\n",
-        "&wlan0 { zephyr,deferred-init; };\n",
-        sentinel="&wlan0 { zephyr,deferred-init; };",
-    )
-    _patch_once(
-        app_src / "safe_mode_devices.c",
-        """#if defined(CONFIG_LSM6DSL) && DT_NODE_HAS_STATUS(DT_NODELABEL(lsm6ds3tr_c), okay)
-    DEVICE_DT_GET(DT_NODELABEL(lsm6ds3tr_c)),
-#endif
-""",
-        """#if defined(CONFIG_WIFI_NRF70) && DT_NODE_HAS_STATUS(DT_NODELABEL(wlan0), okay)
+    # 4. Safe-mode isolation: ensure wlan0 is NOT placed in app.overlay deferred-init or safe_mode_devices.c
+    # (Nordic's NET_DEVICE_DT_INST_DEFINE ignores zephyr,deferred-init, so device_init(wlan0) would return -ENOENT
+    # and abort main() before BLE starts; CONFIG_NRF_WIFI_IF_AUTO_START=n already keeps nRF7002 at 0 uA in all modes).
+    overlay_path = omi_dir / "app.overlay"
+    overlay_text = overlay_path.read_text(encoding="utf-8")
+    if "&wlan0 { zephyr,deferred-init; };\n" in overlay_text:
+        overlay_path.write_text(
+            overlay_text.replace("&wlan0 { zephyr,deferred-init; };\n", ""),
+            encoding="utf-8",
+        )
+
+    smd_path = app_src / "safe_mode_devices.c"
+    smd_text = smd_path.read_text(encoding="utf-8")
+    wlan_smd_block = """#if defined(CONFIG_WIFI_NRF70) && DT_NODE_HAS_STATUS(DT_NODELABEL(wlan0), okay)
     DEVICE_DT_GET(DT_NODELABEL(wlan0)),
 #endif
+"""
+    if wlan_smd_block in smd_text:
+        smd_path.write_text(smd_text.replace(wlan_smd_block, ""), encoding="utf-8")
+
+    # 4b. Power-down hook in src/lib/core/button.c turnoff_all() so powering off mid-Wi-Fi-scan
+    # cleanly drives nRF7002 BUCKEN/IOVDD low before entering System OFF.
+    button_c = app_src / "lib/core/button.c"
+    _patch_once(
+        button_c,
+        '#include "transport.h"\n',
+        """#ifdef CONFIG_CITTA_ENABLE_WIFI
+#include "../../citta_wifi.h"
+#endif
 """,
-        sentinel="DT_NODELABEL(wlan0)",
+        sentinel='citta_wifi.h"',
+    )
+    _patch_once(
+        button_c,
+        "    transport_off();\n",
+        """#ifdef CONFIG_CITTA_ENABLE_WIFI
+    citta_wifi_power_down();
+#endif
+""",
+        sentinel="citta_wifi_power_down();",
     )
 
     # 5. src/lib/core/features.h: add OMI_FEATURE_WIFI = (1 << 12)
