@@ -34,6 +34,7 @@ import dev.tinkeringdao.citta.MainActivity
 import dev.tinkeringdao.citta.data.CittaRepository
 import dev.tinkeringdao.citta.data.CustodySpoolStore
 import dev.tinkeringdao.citta.data.SecurePrefs
+import dev.tinkeringdao.citta.data.TailscaleMagicDns
 import dev.tinkeringdao.citta.proto.OmiProtocolCore
 import dev.tinkeringdao.citta.proto.PacketAssembler
 import dev.tinkeringdao.citta.proto.RingInfo
@@ -158,6 +159,7 @@ class OmiRelayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        TailscaleMagicDns.bindContext(applicationContext)
         prefs = SecurePrefs(applicationContext)
         spoolStore = CustodySpoolStore(applicationContext)
         ensureNotificationChannel()
@@ -827,10 +829,58 @@ class OmiRelayService : Service() {
         )
     }
 
+    private suspend fun executeSingleRingRead(
+        g: BluetoothGatt,
+        startSeq: Long,
+        maxPackets: Int,
+    ): Triple<List<ByteArray>, Int, Int?> {
+        while (ringPackets.tryReceive().isSuccess) Unit
+        ringAssembler.clear()
+
+        val readCmd = OmiProtocolCore.buildRingReadCmd(startSeq, maxPackets)
+        if (!writeChar(g, OmiProtocolCore.STORAGE_SERVICE_UUID, OmiProtocolCore.STORAGE_DATA_CTRL_UUID, readCmd, true)) {
+            Log.w(TAG, "CMD_RING_READ writeChar failed at seq=$startSeq")
+            return Triple(emptyList(), -1, null)
+        }
+
+        val drained = mutableListOf<ByteArray>()
+        var doneStatus: Int? = null
+        var ackStatus = 0
+        val deadline = System.currentTimeMillis() + 14_000L
+
+        while (System.currentTimeMillis() < deadline) {
+            val pkt = withTimeoutOrNull(1800) { ringPackets.receive() } ?: break
+            if (pkt.isEmpty()) continue
+            when (pkt[0].toInt() and 0xFF) {
+                OmiProtocolCore.NOTIFY_ACK -> {
+                    val ack = if (pkt.size >= 2) pkt[1].toInt() and 0xFF else 0
+                    if (ack != 0) {
+                        ackStatus = ack
+                        break
+                    }
+                }
+
+                OmiProtocolCore.NOTIFY_DATA -> {
+                    drained.addAll(ringAssembler.pushNotifyData(pkt))
+                }
+
+                OmiProtocolCore.NOTIFY_DONE -> {
+                    doneStatus = if (pkt.size >= 2) pkt[1].toInt() and 0xFF else 0
+                    break
+                }
+            }
+        }
+        return Triple(drained, ackStatus, doneStatus)
+    }
+
     /**
      * Drains all unread 444-byte SD NAND records in 200-record batches, committing each batch
      * durably into local WAL SQLite ([CustodySpoolStore]) BEFORE issuing `CMD_RING_ADVANCE`,
      * then flushing queued batches to the paired Citta Node (`POST /v1/audio/ring-batch`).
+     *
+     * Non-destructive hole recovery: when `readSeq` hits unwritten/torn sectors (`status=9`),
+     * probes sequentially forward `+36` records at a time (up to 64 batches) WITHOUT advancing
+     * `read_seq` until real audio records are received and spooled to SQLite first.
      */
     private suspend fun drainAllRingRecords() {
         val g = gatt ?: return
@@ -864,44 +914,53 @@ class OmiRelayService : Service() {
                 val writeSeq = st.ringWriteSeq ?: break
                 if (readSeq >= writeSeq) break
 
-                while (ringPackets.tryReceive().isSuccess) Unit
-                ringAssembler.clear()
+                var effectiveStartSeq = readSeq
+                var (drained, ackStatus, doneStatus) = executeSingleRingRead(g, readSeq, 200)
+                if (ackStatus == -1) break
 
-                val readCmd = OmiProtocolCore.buildRingReadCmd(readSeq, 200)
-                if (!writeChar(g, OmiProtocolCore.STORAGE_SERVICE_UUID, OmiProtocolCore.STORAGE_DATA_CTRL_UUID, readCmd, true)) {
-                    break
+                if (drained.isEmpty() && (doneStatus == 9 || ackStatus == 9)) {
+                    delay(250)
+                    val retryRes = executeSingleRingRead(g, readSeq, 200)
+                    drained = retryRes.first
+                    ackStatus = retryRes.second
+                    doneStatus = retryRes.third
                 }
 
-                val drained = mutableListOf<ByteArray>()
-                var doneStatus: Int? = null
-                var badAck = false
-                val deadline = System.currentTimeMillis() + 14_000L
-
-                while (System.currentTimeMillis() < deadline) {
-                    val pkt = withTimeoutOrNull(1800) { ringPackets.receive() } ?: break
-                    if (pkt.isEmpty()) continue
-                    when (pkt[0].toInt() and 0xFF) {
-                        OmiProtocolCore.NOTIFY_ACK -> {
-                            val ack = if (pkt.size >= 2) pkt[1].toInt() and 0xFF else 0
-                            if (ack != 0) {
-                                if (ack == 10 || ack == 251) badAck = true
-                                break
-                            }
+                if (drained.isEmpty() && (doneStatus == 9 || ackStatus == 9)) {
+                    var probeSeq = OmiProtocolCore.computeCorruptBatchStepOver(readSeq, writeSeq)
+                    var probesTried = 0
+                    while (probeSeq < writeSeq && probesTried < 64 && gatt != null) {
+                        probesTried++
+                        OmiRelayStateHolder.update {
+                            it.copy(statusNote = "Scanning past corrupt SD sector ($probesTried)...")
                         }
-
-                        OmiProtocolCore.NOTIFY_DATA -> {
-                            drained.addAll(ringAssembler.pushNotifyData(pkt))
-                        }
-
-                        OmiProtocolCore.NOTIFY_DONE -> {
-                            doneStatus = if (pkt.size >= 2) pkt[1].toInt() and 0xFF else 0
+                        val (pDrained, pAck, pDone) = executeSingleRingRead(g, probeSeq, 36)
+                        if (pAck == -1) break
+                        if (pDrained.isNotEmpty()) {
+                            Log.w(
+                                TAG,
+                                "Recovered healthy SD audio at seq=$probeSeq after ${probeSeq - readSeq} " +
+                                    "unreadable record(s) from seq=$readSeq (probes=$probesTried)",
+                            )
+                            effectiveStartSeq = probeSeq
+                            drained = pDrained
+                            ackStatus = pAck
+                            doneStatus = pDone
                             break
                         }
+                        if (pDone != 9 && pAck != 9 && pDone != 10 && pAck != 10 && pDone != 251 && pAck != 251) {
+                            break
+                        }
+                        val nextProbe = OmiProtocolCore.computeCorruptBatchStepOver(probeSeq, writeSeq)
+                        if (nextProbe <= probeSeq) break
+                        probeSeq = nextProbe
+                        delay(40)
                     }
                 }
 
+                val badAck = ackStatus == 10 || ackStatus == 251
                 if (drained.isNotEmpty()) {
-                    val newReadSeq = readSeq + drained.size
+                    val newReadSeq = effectiveStartSeq + drained.size
                     val fw = st.firmwareRev
                     val ringId = st.ringId
                     val b64Encoder = Base64.getEncoder()
@@ -909,7 +968,7 @@ class OmiRelayService : Service() {
                     spoolStore.enqueueBatch(
                         deviceId = st.deviceMac.ifBlank { "omi-cv1" },
                         ringId = ringId,
-                        startSeq = readSeq,
+                        startSeq = effectiveStartSeq,
                         endSeq = newReadSeq,
                         firmwareRevision = fw,
                         connectUtc = System.currentTimeMillis() / 1000L,

@@ -54,6 +54,7 @@ LOG_MODULE_REGISTER(citta_imu, CONFIG_LOG_DEFAULT_LEVEL);
 #define LSM6DS_TAP_SRC_IA         BIT(6)
 
 #define CITTA_IMU_SAMPLE_MS       2000
+#define CITTA_IMU_IDLE_SAMPLE_MS  30000
 #define CITTA_IMU_RING_LEN        8
 
 /* Defined in src/main.c */
@@ -89,7 +90,9 @@ static struct citta_imu_packet s_pkt = {
 };
 
 static bool s_notify_enabled = false;
+static bool s_imu_initialized = false;
 static bool s_hw_ready = false;
+static uint32_t s_last_sample_ms = CITTA_IMU_SAMPLE_MS;
 static uint16_t s_last_hw_steps = 0;
 static bool s_steps_initialized = false;
 static uint32_t s_total_steps = 0;
@@ -114,7 +117,11 @@ static struct bt_uuid_128 citta_imu_data_uuid = BT_UUID_INIT_128(
 static void imu_ccc_changed(const struct bt_gatt_attr *attr, uint16_t value)
 {
     ARG_UNUSED(attr);
-    s_notify_enabled = (value == BT_GATT_CCC_NOTIFY);
+    bool enabled = (value == BT_GATT_CCC_NOTIFY);
+    s_notify_enabled = enabled;
+    if (enabled && s_imu_initialized && !is_off) {
+        k_work_reschedule(&s_imu_work, K_MSEC(50));
+    }
 }
 
 static ssize_t imu_read_cb(struct bt_conn *conn,
@@ -307,10 +314,10 @@ static void imu_sample_work_handler(struct k_work *work)
             k_mutex_unlock(&s_imu_mutex);
         }
 
+        uint16_t elapsed_sec = (uint16_t) MAX(1U, s_last_sample_ms / 1000U);
         if (var_mg < 18 && step_delta == 0) {
-            if (s_stationary_sec < 65533) {
-                s_stationary_sec += (CITTA_IMU_SAMPLE_MS / 1000);
-            }
+            uint32_t next_stat = (uint32_t) s_stationary_sec + elapsed_sec;
+            s_stationary_sec = (uint16_t) MIN(65535U, next_stat);
         } else {
             s_stationary_sec = 0;
         }
@@ -353,7 +360,9 @@ static void imu_sample_work_handler(struct k_work *work)
     }
 
     if (!is_off) {
-        k_work_schedule(&s_imu_work, K_MSEC(CITTA_IMU_SAMPLE_MS));
+        uint32_t next_ms = (s_notify_enabled && is_connected) ? CITTA_IMU_SAMPLE_MS : CITTA_IMU_IDLE_SAMPLE_MS;
+        s_last_sample_ms = next_ms;
+        k_work_schedule(&s_imu_work, K_MSEC(next_ms));
     }
 }
 
@@ -373,6 +382,8 @@ int citta_imu_init_and_register(void)
     }
 
     k_work_init_delayable(&s_imu_work, imu_sample_work_handler);
+    s_imu_initialized = true;
+    s_last_sample_ms = CITTA_IMU_SAMPLE_MS;
     k_work_schedule(&s_imu_work, K_MSEC(500));
     return 0;
 }

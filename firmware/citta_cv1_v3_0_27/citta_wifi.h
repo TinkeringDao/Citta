@@ -7,4 +7,10 @@
  */
 int citta_wifi_init_and_register(void);
 
+/**
+ * Immediately power down nRF7002 (IOVDD=0, BUCKEN=0, QSPI uninit) before System OFF.
+ * Safe to call even if Wi-Fi is already idle or was never started.
+ */
+void citta_wifi_power_down(void);
+
 #endif /* CITTA_WIFI_H_ */

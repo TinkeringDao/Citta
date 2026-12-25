@@ -13,6 +13,7 @@ import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.tinkeringdao.citta.data.TailscaleMagicDns
 import dev.tinkeringdao.citta.theme.CittaTheme
 import dev.tinkeringdao.citta.ui.CittaMainScreen
 import dev.tinkeringdao.citta.ui.CittaViewModel
@@ -37,6 +38,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TailscaleMagicDns.bindContext(applicationContext)
         enableEdgeToEdge()
         handleDeepLink(intent)
 

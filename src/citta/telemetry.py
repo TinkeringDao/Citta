@@ -55,19 +55,93 @@ def _is_overnight_hour(ts_utc: int) -> bool:
     return hour >= 22 or hour < 8
 
 
+def _merge_intervals(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Return sorted, non-overlapping union of half-open [start, end) intervals."""
+    cleaned = sorted((int(s), int(e)) for s, e in spans if int(e) > int(s))
+    if not cleaned:
+        return []
+    merged: list[tuple[int, int]] = [cleaned[0]]
+    for s, e in cleaned[1:]:
+        prev_s, prev_e = merged[-1]
+        if s <= prev_e:
+            merged[-1] = (prev_s, max(prev_e, e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _subtract_intervals(
+    base: list[tuple[int, int]],
+    exclusions: list[tuple[int, int]],
+) -> list[tuple[int, int]]:
+    """Return sorted half-open intervals in `base` after removing any overlap with `exclusions`."""
+    merged_base = _merge_intervals(base)
+    merged_excl = _merge_intervals(exclusions)
+    if not merged_base or not merged_excl:
+        return merged_base
+
+    result: list[tuple[int, int]] = []
+    ex_idx = 0
+    n_ex = len(merged_excl)
+    for b_start, b_end in merged_base:
+        cur = b_start
+        while ex_idx < n_ex and merged_excl[ex_idx][1] <= cur:
+            ex_idx += 1
+        j = ex_idx
+        while j < n_ex and merged_excl[j][0] < b_end:
+            ex_s, ex_e = merged_excl[j]
+            if ex_s > cur:
+                result.append((cur, min(b_end, ex_s)))
+            cur = max(cur, ex_e)
+            if cur >= b_end:
+                break
+            j += 1
+        if cur < b_end:
+            result.append((cur, b_end))
+    return result
+
+
 def _overnight_overlap_sec(start_utc: int, end_utc: int) -> int:
-    """Count seconds within [start_utc, end_utc] that fall in local overnight hours (22:00..08:00)."""
+    """Count exact seconds within [start_utc, end_utc) in local overnight hours (22:00..08:00)."""
     if end_utc <= start_utc:
         return 0
     capped_end = min(int(end_utc), int(start_utc) + 7 * 86400)
     cur = int(start_utc)
     overlap = 0
     while cur < capped_end:
-        nxt = min(capped_end, cur + 60)
-        if _is_overnight_hour(cur):
+        dt = datetime.fromtimestamp(cur)
+        sec_into_hour = dt.minute * 60 + dt.second
+        next_hour_boundary = cur - sec_into_hour + 3600
+        if next_hour_boundary <= cur:
+            next_hour_boundary = cur + 60
+        nxt = min(capped_end, next_hour_boundary)
+        if dt.hour >= 22 or dt.hour < 8:
             overlap += nxt - cur
         cur = nxt
     return overlap
+
+
+def _round_bounded_minutes(
+    buckets_sec: dict[str, float],
+    max_total_min: int,
+) -> dict[str, int]:
+    """Round disjoint second buckets to integer minutes while guaranteeing sum <= max_total_min."""
+    exact_mins = {k: max(0.0, float(v)) / 60.0 for k, v in buckets_sec.items()}
+    rounded = {k: int(round(m)) for k, m in exact_mins.items()}
+    excess = sum(rounded.values()) - max(0, int(max_total_min))
+    if excess > 0:
+        # Trim the buckets that received the largest upward rounding delta first
+        candidates = sorted(
+            rounded.keys(),
+            key=lambda k: (rounded[k] - exact_mins[k], rounded[k]),
+            reverse=True,
+        )
+        for k in candidates:
+            while excess > 0 and rounded[k] > 0:
+                rounded[k] -= 1
+                excess -= 1
+                break
+    return rounded
 
 
 class TelemetryLedger:
@@ -883,25 +957,54 @@ class TelemetryLedger:
                 prior_end_val = int(prior_ev.get("end_utc") or prior_ev.get("ts_utc") or 0)
                 if 0 < (valid_windows[0][0] - prior_end_val) <= 24 * 3600:
                     prev_end = prior_end_val
+        # Preload active BLE-connected / charging sample spans so cross-session gaps never
+        # fabricate AAD_ACOUSTIC_SLEEP across daytime connected or docked intervals.
+        active_online_spans: list[tuple[int, int]] = []
+        if valid_windows:
+            earliest_start = prev_end if prev_end is not None else valid_windows[0][0]
+            latest_end = valid_windows[-1][1]
+            online_samples = self._db.list_telemetry_samples(
+                since_utc=max(0, earliest_start - 1800),
+                limit=12000,
+            )
+            for idx, s in enumerate(online_samples):
+                s_ts = int(s["ts_utc"])
+                if s_ts >= latest_end:
+                    break
+                if not (s.get("ble_connected") or s.get("is_charging")):
+                    continue
+                if idx + 1 < len(online_samples):
+                    next_ts = int(online_samples[idx + 1]["ts_utc"])
+                    s_end = min(latest_end, s_ts + max(0, min(1800, next_ts - s_ts)))
+                else:
+                    s_end = min(latest_end, s_ts + 90)
+                if s_end > s_ts:
+                    active_online_spans.append((s_ts, s_end))
+            active_online_spans = _merge_intervals(active_online_spans)
+
         for start_utc, end_utc, rec_count in valid_windows:
             if prev_end is not None and (start_utc - prev_end) >= AAD_SLEEP_MIN_GAP_SEC:
-                gap_sec = start_utc - prev_end
-                if not self._db.has_lifecycle_event_in_span(
-                    "AAD_ACOUSTIC_SLEEP", prev_end, end_utc=start_utc, tolerance_sec=180
-                ):
-                    overnight_sec = _overnight_overlap_sec(prev_end, start_utc)
-                    overnight = overnight_sec >= 1800
-                    label = "Overnight acoustic sleep" if overnight else "Hardware acoustic sleep"
-                    self._db.insert_lifecycle_event(
-                        ts_utc=prev_end,
-                        end_utc=start_utc,
-                        event_type="AAD_ACOUSTIC_SLEEP",
-                        severity="info",
-                        title=f"{label} · {_fmt_duration(gap_sec)}",
-                        detail="TDK T5838 AAD paused SD recording during quiet room period (<75 dB).",
-                        meta={"duration_sec": gap_sec, "overnight": overnight, "overnight_sec": overnight_sec},
-                    )
-                    created += 1
+                offline_quiet_gaps = _subtract_intervals([(prev_end, start_utc)], active_online_spans)
+                for gap_s, gap_e in offline_quiet_gaps:
+                    gap_sec = gap_e - gap_s
+                    if gap_sec < AAD_SLEEP_MIN_GAP_SEC:
+                        continue
+                    if not self._db.has_lifecycle_event_in_span(
+                        "AAD_ACOUSTIC_SLEEP", gap_s, end_utc=gap_e, tolerance_sec=180
+                    ):
+                        overnight_sec = _overnight_overlap_sec(gap_s, gap_e)
+                        overnight = overnight_sec >= 1800
+                        label = "Overnight acoustic sleep" if overnight else "Hardware acoustic sleep"
+                        self._db.insert_lifecycle_event(
+                            ts_utc=gap_s,
+                            end_utc=gap_e,
+                            event_type="AAD_ACOUSTIC_SLEEP",
+                            severity="info",
+                            title=f"{label} · {_fmt_duration(gap_sec)}",
+                            detail="TDK T5838 AAD paused SD recording during quiet room period (<75 dB).",
+                            meta={"duration_sec": gap_sec, "overnight": overnight, "overnight_sec": overnight_sec},
+                        )
+                        created += 1
 
             if not self._db.has_lifecycle_event_in_span(
                 "OFFLINE_SD_CAPTURE", start_utc, end_utc=end_utc, tolerance_sec=120
@@ -943,10 +1046,10 @@ class TelemetryLedger:
         samples = self._db.list_telemetry_samples(since_utc=since_utc, limit=12000)
         events = self._db.list_lifecycle_events(since_utc=since_utc, limit=500)
 
-        # 1. Activity breakdown (minutes)
-        charging_sec = 0.0
-        live_ble_sec = 0.0
-        disconnected_sec = 0.0
+        # 1. Activity breakdown (strictly disjoint half-open intervals within [since_utc, now_utc))
+        charging_spans: list[tuple[int, int]] = []
+        connected_spans: list[tuple[int, int]] = []
+        disconnected_spans: list[tuple[int, int]] = []
         speech_total_sec = 0.0
         silence_total_sec = 0.0
         noise_dbfs_vals: list[float] = []
@@ -956,39 +1059,88 @@ class TelemetryLedger:
             silence_total_sec += float(s.get("silence_sec") or 0.0)
             if s.get("audio_rms_dbfs") is not None:
                 noise_dbfs_vals.append(float(s["audio_rms_dbfs"]))
+            s_ts = max(since_utc, int(s["ts_utc"]))
             if idx + 1 < len(samples):
                 dt = max(0, min(1800, int(samples[idx + 1]["ts_utc"]) - int(s["ts_utc"])))
             else:
                 dt = max(0, min(300, now_utc - int(s["ts_utc"])))
+            e_ts = min(now_utc, int(s["ts_utc"]) + dt)
+            if e_ts <= s_ts:
+                continue
             if s.get("is_charging"):
-                charging_sec += dt
+                charging_spans.append((s_ts, e_ts))
             elif s.get("ble_connected"):
-                live_ble_sec += dt
+                connected_spans.append((s_ts, e_ts))
             else:
-                disconnected_sec += dt
+                disconnected_spans.append((s_ts, e_ts))
 
-        offline_sd_sec = 0.0
-        acoustic_sleep_sec = 0.0
-        overnight_sleep_sec = 0.0
-        overnight_wake_events = 0
+        offline_sd_spans: list[tuple[int, int]] = []
+        raw_offline_wakes: list[tuple[int, int]] = []
+        acoustic_sleep_spans: list[tuple[int, int]] = []
+        live_audio_spans: list[tuple[int, int]] = []
         cold_boots_window = 0
 
         for ev in events:
             et = ev.get("event_type")
-            start_ts = max(since_utc, int(ev.get("ts_utc") or since_utc))
-            end_ts = min(now_utc, int(ev.get("end_utc") or start_ts))
-            dur = max(0, end_ts - start_ts)
+            raw_start = int(ev.get("ts_utc") or since_utc)
+            raw_end = int(ev.get("end_utc") or raw_start)
+            start_ts = max(since_utc, raw_start)
+            end_ts = min(now_utc, raw_end)
             if et == "OFFLINE_SD_CAPTURE":
-                offline_sd_sec += dur
-                if _is_overnight_hour(start_ts):
-                    overnight_wake_events += 1
+                if end_ts > start_ts:
+                    offline_sd_spans.append((start_ts, end_ts))
+                if raw_start >= since_utc:
+                    raw_offline_wakes.append((raw_start, max(raw_start + 1, raw_end)))
             elif et == "AAD_ACOUSTIC_SLEEP":
-                acoustic_sleep_sec += dur
-                overnight_sleep_sec += _overnight_overlap_sec(start_ts, end_ts)
+                if end_ts > start_ts:
+                    acoustic_sleep_spans.append((start_ts, end_ts))
             elif et == "LIVE_AUDIO_SESSION":
-                live_ble_sec += dur
+                if end_ts > start_ts:
+                    live_audio_spans.append((start_ts, end_ts))
             elif et == "COLD_BOOT_DETECTED":
                 cold_boots_window += 1
+
+        # Partition wall-clock time strictly in priority order:
+        # charging > live_ble > offline_sd > acoustic_sleep > disconnected_standby
+        merged_charging = _merge_intervals(charging_spans)
+        occupied = list(merged_charging)
+
+        merged_live = _subtract_intervals(_merge_intervals(connected_spans + live_audio_spans), occupied)
+        occupied = _merge_intervals(occupied + merged_live)
+
+        merged_offline = _subtract_intervals(_merge_intervals(offline_sd_spans), occupied)
+        occupied = _merge_intervals(occupied + merged_offline)
+
+        merged_sleep = _subtract_intervals(_merge_intervals(acoustic_sleep_spans), occupied)
+        occupied = _merge_intervals(occupied + merged_sleep)
+
+        merged_disconnected = _subtract_intervals(_merge_intervals(disconnected_spans), occupied)
+
+        overnight_wake_events = sum(
+            1 for wake_s, _ in _merge_intervals(raw_offline_wakes) if _is_overnight_hour(wake_s)
+        )
+
+        charging_sec = float(sum(e - s for s, e in merged_charging))
+        live_ble_sec = float(sum(e - s for s, e in merged_live))
+        offline_sd_sec = float(sum(e - s for s, e in merged_offline))
+        acoustic_sleep_sec = float(sum(e - s for s, e in merged_sleep))
+        overnight_sleep_sec = float(sum(_overnight_overlap_sec(s, e) for s, e in merged_sleep))
+        disconnected_sec = float(sum(e - s for s, e in merged_disconnected))
+
+        activity_breakdown_min = _round_bounded_minutes(
+            {
+                "charging_min": charging_sec,
+                "live_ble_min": live_ble_sec,
+                "offline_sd_min": offline_sd_sec,
+                "acoustic_sleep_min": acoustic_sleep_sec,
+                "disconnected_standby_min": disconnected_sec,
+            },
+            max_total_min=window_hours * 60,
+        )
+        overnight_sleep_min = min(
+            activity_breakdown_min["acoustic_sleep_min"],
+            int(round(overnight_sleep_sec / 60.0)),
+        )
 
         # 2. Battery health & drain rate (%/hr across non-charging intervals)
         bat_vals = [int(s["battery_level"]) for s in samples if s.get("battery_level") is not None]
@@ -1127,13 +1279,7 @@ class TelemetryLedger:
                 "charge_sessions_count": charge_sessions,
                 "points": points,
             },
-            "activity_breakdown_min": {
-                "charging_min": int(round(charging_sec / 60.0)),
-                "live_ble_min": int(round(live_ble_sec / 60.0)),
-                "offline_sd_min": int(round(offline_sd_sec / 60.0)),
-                "acoustic_sleep_min": int(round(acoustic_sleep_sec / 60.0)),
-                "disconnected_standby_min": int(round(disconnected_sec / 60.0)),
-            },
+            "activity_breakdown_min": activity_breakdown_min,
             "acoustic_summary": {
                 "speaking_min": round(speech_total_sec / 60.0, 1),
                 "quiet_min": round(silence_total_sec / 60.0, 1),
@@ -1142,7 +1288,7 @@ class TelemetryLedger:
                     if noise_dbfs_vals
                     else None
                 ),
-                "overnight_sleep_min": int(round(overnight_sleep_sec / 60.0)),
+                "overnight_sleep_min": overnight_sleep_min,
                 "overnight_wake_events": overnight_wake_events,
             },
             "diagnostics": {

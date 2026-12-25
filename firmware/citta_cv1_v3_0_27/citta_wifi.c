@@ -91,6 +91,7 @@ static struct citta_wifi_status_pkt s_status = {
 };
 
 static bool s_notify_enabled = false;
+static bool s_wifi_initialized = false;
 static char s_cfg_ssid[33];
 static char s_cfg_pass[65];
 static char s_cfg_url[97];
@@ -112,6 +113,17 @@ static struct bt_uuid_128 citta_wifi_status_uuid = BT_UUID_INIT_128(
     BT_UUID_128_ENCODE(0x19B10052, 0xE8F2, 0x537E, 0x4F6C, 0xD104768A1214));
 
 static struct bt_gatt_service citta_wifi_service;
+
+static inline int8_t clamp_wifi_err(int err)
+{
+    if (err == 0) {
+        return 0;
+    }
+    if (err < 0) {
+        return (int8_t) CLAMP(err, -127, -1);
+    }
+    return (int8_t) CLAMP(err, 1, 127);
+}
 
 static void notify_wifi_status_copy(const struct citta_wifi_status_pkt *pkt)
 {
@@ -189,7 +201,7 @@ static void wifi_mgmt_event_handler(struct net_mgmt_event_callback *cb,
 
         k_mutex_lock(&s_wifi_mutex, K_FOREVER);
         wifi_power_down_iface_locked();
-        s_status.last_err = (int8_t) CLAMP(err, -128, 127);
+        s_status.last_err = clamp_wifi_err(err);
         s_status.state = (err == 0) ? WIFI_STATE_COMPLETED : WIFI_STATE_ERROR;
         snapshot = s_status;
         k_mutex_unlock(&s_wifi_mutex);
@@ -217,7 +229,7 @@ static void wifi_timeout_handler(struct k_work *work)
     if (s_status.state == WIFI_STATE_SCANNING || s_status.state == WIFI_STATE_CONNECTING ||
         s_status.state == WIFI_STATE_SYNCING_SD) {
         s_status.state = WIFI_STATE_ERROR;
-        s_status.last_err = -ETIMEDOUT;
+        s_status.last_err = clamp_wifi_err(-ETIMEDOUT);
         snapshot = s_status;
         notify = true;
     }
@@ -261,7 +273,7 @@ static void wifi_action_work_handler(struct k_work *work)
         struct net_if *iface = get_wifi_iface();
         if (iface == NULL) {
             s_status.state = WIFI_STATE_ERROR;
-            s_status.last_err = -ENODEV;
+            s_status.last_err = clamp_wifi_err(-ENODEV);
             snapshot = s_status;
             k_mutex_unlock(&s_wifi_mutex);
             notify_wifi_status_copy(&snapshot);
@@ -283,7 +295,7 @@ static void wifi_action_work_handler(struct k_work *work)
         if (err != 0 && err != -EALREADY) {
             wifi_power_down_iface_locked();
             s_status.state = WIFI_STATE_ERROR;
-            s_status.last_err = (int8_t) CLAMP(err, -128, 127);
+            s_status.last_err = clamp_wifi_err(err);
             snapshot = s_status;
             k_mutex_unlock(&s_wifi_mutex);
             notify_wifi_status_copy(&snapshot);
@@ -295,7 +307,7 @@ static void wifi_action_work_handler(struct k_work *work)
         if (err != 0) {
             wifi_power_down_iface_locked();
             s_status.state = WIFI_STATE_ERROR;
-            s_status.last_err = (int8_t) CLAMP(err, -128, 127);
+            s_status.last_err = clamp_wifi_err(err);
             snapshot = s_status;
             k_mutex_unlock(&s_wifi_mutex);
             notify_wifi_status_copy(&snapshot);
@@ -305,7 +317,7 @@ static void wifi_action_work_handler(struct k_work *work)
 #else
         k_mutex_lock(&s_wifi_mutex, K_FOREVER);
         s_status.state = WIFI_STATE_ERROR;
-        s_status.last_err = -ENOTSUP;
+        s_status.last_err = clamp_wifi_err(-ENOTSUP);
         snapshot = s_status;
         k_mutex_unlock(&s_wifi_mutex);
         notify_wifi_status_copy(&snapshot);
@@ -316,7 +328,7 @@ static void wifi_action_work_handler(struct k_work *work)
     if (op == WIFI_OP_START_SYNC) {
         k_mutex_lock(&s_wifi_mutex, K_FOREVER);
         s_status.state = WIFI_STATE_ERROR;
-        s_status.last_err = -ENOTSUP;
+        s_status.last_err = clamp_wifi_err(-ENOTSUP);
         snapshot = s_status;
         k_mutex_unlock(&s_wifi_mutex);
         notify_wifi_status_copy(&snapshot);
@@ -426,10 +438,29 @@ static struct bt_gatt_attr citta_wifi_attrs[] = {
 
 static struct bt_gatt_service citta_wifi_service = BT_GATT_SERVICE(citta_wifi_attrs);
 
+void citta_wifi_power_down(void)
+{
+    atomic_set(&s_pending_op, 0);
+#if CITTA_HAS_WIFI_MGMT
+    k_mutex_lock(&s_wifi_mutex, K_FOREVER);
+    if (s_wifi_initialized) {
+        wifi_power_down_iface_locked();
+    } else {
+        struct net_if *iface = get_wifi_iface();
+        if (iface != NULL && net_if_is_up(iface)) {
+            (void) net_if_down(iface);
+        }
+    }
+    s_status.state = WIFI_STATE_IDLE_OFF;
+    k_mutex_unlock(&s_wifi_mutex);
+#endif
+}
+
 int citta_wifi_init_and_register(void)
 {
     k_work_init(&s_wifi_action_work, wifi_action_work_handler);
     k_work_init_delayable(&s_wifi_timeout_work, wifi_timeout_handler);
+    s_wifi_initialized = true;
 
 #if CITTA_HAS_WIFI_MGMT
     net_mgmt_init_event_callback(&s_wifi_mgmt_cb,
