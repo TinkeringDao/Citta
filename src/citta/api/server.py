@@ -58,6 +58,7 @@ from citta.security import (
     SecurityManager,
     SlidingWindowRateLimiter,
 )
+from citta.telemetry import TelemetryLedger
 
 logger = logging.getLogger(__name__)
 
@@ -224,6 +225,7 @@ def create_app(
     )
     embedder = EmbeddingEngine(runtime_paths.models_dir / "embedding" / "multilingual-e5-small-int8")
     store = CittaStore(runtime_paths.db_path, embedder=embedder)
+    telemetry_ledger = TelemetryLedger(store)
     model_manager = ModelManager(
         runtime_paths.models_dir,
         allow_custom_urls=runtime_paths.allow_custom_model_urls,
@@ -1256,12 +1258,44 @@ def create_app(
                             stream_bookmarked = True
                         await ws.send_json({"ack_button_event": ev_code, "bookmarked": ev_code in (1, 2)})
                     elif ctrl is not None and ctrl.get("type") == "telemetry":
-                        await ws.send_json({"ack_telemetry": True, "ts": int(time.time())})
+                        now_ts = int(time.time())
+                        try:
+                            telemetry_ledger.ingest_snapshot(ctrl, ts_utc=now_ts, source="phone_relay")
+                        except Exception as exc:
+                            logger.debug("Ignoring malformed WS telemetry snapshot: %s", exc)
+                        await ws.send_json({"ack_telemetry": True, "ts": now_ts})
         except WebSocketDisconnect:
             pass
         finally:
+            try:
+                telemetry_ledger.record_disconnect(ts_utc=int(time.time()), source="phone_relay")
+            except Exception as exc:
+                logger.debug("Telemetry disconnect record skipped: %s", exc)
             with ws_lock:
                 active_ws_count["count"] = max(0, active_ws_count["count"] - 1)
+
+    @app.get("/v1/ble/telemetry")
+    def get_ble_telemetry(
+        hours: int = Query(default=24, ge=1, le=168),
+        _principal: DevicePrincipal = Depends(require_principal),
+    ):
+        return telemetry_ledger.get_summary(hours=hours)
+
+    @app.post("/v1/ble/telemetry")
+    async def ingest_ble_telemetry(
+        request: Request,
+        _principal: DevicePrincipal = Depends(require_scope("ingest")),
+    ):
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("Telemetry payload must be a JSON object")
+            ts_val = int(body["ts_utc"]) if body.get("ts_utc") is not None else int(time.time())
+            source = str(body.get("source") or "phone_relay")
+            last_known = telemetry_ledger.ingest_snapshot(body, ts_utc=ts_val, source=source)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid telemetry payload: {exc}") from exc
+        return {"status": "ok", "last_known": last_known}
 
     # ------------------------------------------------------------------
     # Interactive Feature Explorer Sandbox (100% Read-Only / Zero DB Pollution)
