@@ -13,8 +13,8 @@ android {
         applicationId = "dev.tinkeringdao.citta"
         minSdk = 31
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.2.1"
+        versionCode = 5
+        versionName = "1.3.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
@@ -88,6 +88,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
+    implementation("no.nordicsemi.android:mcumgr-ble:2.5.0")
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
