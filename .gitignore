@@ -42,6 +42,12 @@ android_app/.gradle/
 android_app/.kotlin/
 android_app/build/
 android_app/app/build/
+android_app/lib-sherpa-onnx/build/
+android_app/lib-sherpa-onnx/src/main/jniLibs/arm64-v8a/*.so
+android_app/lib-llama-android/build/
+android_app/lib-llama-android/.cxx/
+android_app/app/src/standalone/assets/silero_vad.onnx
+android_app/third_party/
 android_app/local.properties
 android_app/.idea/
 *.apk

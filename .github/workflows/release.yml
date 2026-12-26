@@ -22,7 +22,7 @@ jobs:
   build-and-attach-apk:
     name: Build Android APK & Attach to GitHub Release
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Resolve release tag
         id: meta
@@ -50,6 +50,20 @@ jobs:
           java-version: "17"
           distribution: "temurin"
 
+      - name: Install Android NDK/CMake & fetch pinned standalone native dependencies
+        run: |
+          set -euo pipefail
+          chmod +x scripts/fetch_standalone_native_deps.sh
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -d "$SDK_ROOT/ndk/29.0.13113456" || ! -d "$SDK_ROOT/cmake/3.31.6" ]]; then
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+            set -o pipefail
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;29.0.13113456" "cmake;3.31.6"
+          fi
+          ./scripts/fetch_standalone_native_deps.sh
+
       - name: Run Android unit tests and build APK
         working-directory: android_app
         env:
@@ -61,7 +75,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew testCompanionDebugUnitTest testStandaloneDebugUnitTest --no-daemon
+          ./gradlew :lib-llama-android:testDebugUnitTest testCompanionDebugUnitTest testStandaloneDebugUnitTest --no-daemon
 
           mkdir -p "$RUNNER_TEMP/release-assets"
           if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then

@@ -56,7 +56,7 @@ jobs:
   android-ci:
     name: Android Unit Tests & Debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,16 +73,30 @@ jobs:
       - name: Verify Gradle wrapper and shell scripts
         run: |
           set -euo pipefail
-          chmod +x android_app/gradlew
+          chmod +x android_app/gradlew scripts/fetch_standalone_native_deps.sh
           bash -n android_app/gradlew
           bash -n scripts/bootstrap-env.sh
           bash -n scripts/run_evals.sh
+          bash -n scripts/fetch_standalone_native_deps.sh
+
+      - name: Install Android NDK/CMake & fetch pinned standalone native dependencies
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -d "$SDK_ROOT/ndk/29.0.13113456" || ! -d "$SDK_ROOT/cmake/3.31.6" ]]; then
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+            set -o pipefail
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;29.0.13113456" "cmake;3.31.6"
+          fi
+          ./scripts/fetch_standalone_native_deps.sh
 
       - name: Run Android unit tests and assemble debug APKs
         working-directory: android_app
         run: |
           set -euo pipefail
-          ./gradlew testCompanionDebugUnitTest testStandaloneDebugUnitTest assembleCompanionDebug assembleStandaloneDebug --no-daemon
+          ./gradlew :lib-llama-android:testDebugUnitTest testCompanionDebugUnitTest testStandaloneDebugUnitTest assembleCompanionDebug assembleStandaloneDebug --no-daemon
 
       - name: Upload debug APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

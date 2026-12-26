@@ -32,4 +32,4 @@ plugins {
 
 rootProject.name = "Citta"
 
-include(":app")
+include(":app", ":lib-sherpa-onnx", ":lib-llama-android")

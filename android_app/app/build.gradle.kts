@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "dev.tinkeringdao.citta"
     compileSdk = 35
+    ndkVersion = "29.0.13113456"
 
     defaultConfig {
         applicationId = "dev.tinkeringdao.citta"
@@ -80,6 +81,10 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += setOf("**/libsherpa-onnx-c-api.so", "**/libsherpa-onnx-cxx-api.so")
+        }
     }
 }
 
@@ -103,6 +108,9 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     implementation("no.nordicsemi.android:mcumgr-ble:2.5.0")
+
+    add("standaloneImplementation", project(":lib-sherpa-onnx"))
+    add("standaloneImplementation", project(":lib-llama-android"))
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
