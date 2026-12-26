@@ -61,7 +61,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --no-daemon
+          ./gradlew testCompanionDebugUnitTest testStandaloneDebugUnitTest --no-daemon
 
           mkdir -p "$RUNNER_TEMP/release-assets"
           if [[ -n "${ANDROID_KEYSTORE_BASE64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
@@ -72,19 +72,22 @@ jobs:
             CITTA_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD" \
             CITTA_KEY_ALIAS="$ANDROID_KEY_ALIAS" \
             CITTA_KEY_PASSWORD="$ANDROID_KEY_PASSWORD" \
-              ./gradlew assembleRelease --no-daemon
-            APK_SRC="app/build/outputs/apk/release/app-release.apk"
-            APK_OUT="$RUNNER_TEMP/release-assets/citta-${RELEASE_TAG}.apk"
+              ./gradlew assembleCompanionRelease assembleStandaloneRelease --no-daemon
+            cp "app/build/outputs/apk/companion/release/app-companion-release.apk" \
+              "$RUNNER_TEMP/release-assets/citta-${RELEASE_TAG}.apk"
+            cp "app/build/outputs/apk/standalone/release/app-standalone-release.apk" \
+              "$RUNNER_TEMP/release-assets/citta-${RELEASE_TAG}-standalone-arm64.apk"
           else
-            ./gradlew assembleDebug --no-daemon
-            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
-            APK_OUT="$RUNNER_TEMP/release-assets/citta-${RELEASE_TAG}-debug.apk"
+            ./gradlew assembleCompanionDebug assembleStandaloneDebug --no-daemon
+            cp "app/build/outputs/apk/companion/debug/app-companion-debug.apk" \
+              "$RUNNER_TEMP/release-assets/citta-${RELEASE_TAG}-debug.apk"
+            cp "app/build/outputs/apk/standalone/debug/app-standalone-debug.apk" \
+              "$RUNNER_TEMP/release-assets/citta-${RELEASE_TAG}-standalone-arm64-debug.apk"
           fi
 
-          cp "$APK_SRC" "$APK_OUT"
           (
             cd "$RUNNER_TEMP/release-assets"
-            sha256sum "$(basename "$APK_OUT")" > SHA256SUMS.txt
+            sha256sum citta-*.apk > SHA256SUMS.txt
           )
 
       - name: Create GitHub Release with APK and checksums atomically

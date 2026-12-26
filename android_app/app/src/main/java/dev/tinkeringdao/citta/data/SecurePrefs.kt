@@ -108,6 +108,18 @@ class SecurePrefs internal constructor(
 
     fun isBleRelayEnabled(): Boolean = prefs.getBoolean(KEY_BLE_RELAY_ENABLED, false)
 
+    fun setStandaloneMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STANDALONE_MODE, enabled).apply()
+    }
+
+    fun isStandaloneMode(): Boolean = prefs.getBoolean(KEY_STANDALONE_MODE, false)
+
+    fun saveOwnerName(name: String) {
+        prefs.edit().putString(KEY_OWNER_NAME, name.trim().ifBlank { "Owner" }).apply()
+    }
+
+    fun ownerName(): String = prefs.getString(KEY_OWNER_NAME, "Owner") ?: "Owner"
+
     fun setAutoCheckUpdates(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
     }
@@ -168,6 +180,8 @@ class SecurePrefs internal constructor(
         private const val KEY_ONBOARDED = "onboarded"
         private const val KEY_PAIRED_OMI_MAC = "paired_omi_mac"
         private const val KEY_BLE_RELAY_ENABLED = "ble_relay_enabled"
+        private const val KEY_STANDALONE_MODE = "standalone_mode"
+        private const val KEY_OWNER_NAME = "owner_name"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
         private const val KEY_DISMISSED_UPDATE_VERSION = "dismissed_update_version"
