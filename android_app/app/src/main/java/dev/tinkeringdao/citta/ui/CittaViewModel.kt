@@ -1,10 +1,13 @@
 package dev.tinkeringdao.citta.ui
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.StatFs
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -60,6 +63,74 @@ data class ExplorerSandboxResult(
     val isLiveNode: Boolean,
 )
 
+enum class OnboardingPath {
+    STANDALONE,
+    SERVER,
+    EXPLORE,
+}
+
+data class DeviceHardwareProfile(
+    val totalRamMb: Long,
+    val availableStorageMb: Long,
+)
+
+data class HardwareRecommendation(
+    val recommendedLlmId: String,
+    val headline: String,
+    val canRunCompactLlm: Boolean,
+    val canRunExtendedLlm: Boolean,
+)
+
+object OnboardingAdvisor {
+    const val LLM_NONE_ID: String = "none"
+
+    fun detectHardwareProfile(context: Context): DeviceHardwareProfile {
+        val ramMb = runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val memInfo = ActivityManager.MemoryInfo()
+            if (am != null) {
+                am.getMemoryInfo(memInfo)
+                (memInfo.totalMem / (1024L * 1024L)).coerceAtLeast(1024L)
+            } else {
+                6144L
+            }
+        }.getOrDefault(6144L)
+
+        val freeMb = runCatching {
+            val stat = StatFs(context.filesDir.absolutePath)
+            (stat.availableBytes / (1024L * 1024L)).coerceAtLeast(0L)
+        }.getOrDefault(16384L)
+
+        return DeviceHardwareProfile(totalRamMb = ramMb, availableStorageMb = freeMb)
+    }
+
+    fun hasStorageForModel(profile: DeviceHardwareProfile, modelSizeMb: Int): Boolean =
+        profile.availableStorageMb >= modelSizeMb.toLong() + 512L
+
+    fun recommend(profile: DeviceHardwareProfile): HardwareRecommendation = when {
+        profile.totalRamMb < 4_800L || profile.availableStorageMb < 2_000L -> HardwareRecommendation(
+            recommendedLlmId = LLM_NONE_ID,
+            headline = "Instant rule capture fits this phone's memory best",
+            canRunCompactLlm = false,
+            canRunExtendedLlm = false,
+        )
+
+        profile.totalRamMb < 7_500L -> HardwareRecommendation(
+            recommendedLlmId = OnDeviceModelManager.GEMMA_3_1B_ID,
+            headline = "Ready for offline speech and compact 1B local AI",
+            canRunCompactLlm = hasStorageForModel(profile, 810),
+            canRunExtendedLlm = false,
+        )
+
+        else -> HardwareRecommendation(
+            recommendedLlmId = OnDeviceModelManager.GEMMA_3_1B_ID,
+            headline = "Ready for offline speech and compact or extended local AI",
+            canRunCompactLlm = hasStorageForModel(profile, 810),
+            canRunExtendedLlm = hasStorageForModel(profile, 3200),
+        )
+    }
+}
+
 data class StandaloneModelUiItem(
     val id: String,
     val stage: String,
@@ -75,7 +146,13 @@ data class StandaloneModelUiItem(
 data class CittaUiState(
     val themeId: CittaThemeId = CittaThemeId.OLED_MATTE,
     val showOnboarding: Boolean = true,
-    val onboardingStep: Int = 0, // 0=Pair, 1=Identity, 2=Models, 3=Memory, 4=Theme
+    val onboardingPath: OnboardingPath = if (StandaloneRuntimeFactory.nativeEnginesAvailable) {
+        OnboardingPath.STANDALONE
+    } else {
+        OnboardingPath.SERVER
+    },
+    val onboardingStep: Int = 0, // STANDALONE: 0..3; SERVER: 0..4
+    val deviceProfile: DeviceHardwareProfile = DeviceHardwareProfile(6144L, 16384L),
     val activeTab: MainTab = MainTab.MIND,
     val isPaired: Boolean = false,
     val isStandaloneMode: Boolean = false,
@@ -121,6 +198,8 @@ data class CittaUiState(
     val standaloneAsrReady: Boolean = false,
     val standaloneLlmReady: Boolean = false,
     val allowLlmOnBattery: Boolean = false,
+    val selectedStandaloneAsrId: String = OnDeviceModelManager.PARAKEET_V3_ID,
+    val selectedStandaloneLlmId: String = OnDeviceModelManager.GEMMA_3_1B_ID,
     val standaloneModels: List<StandaloneModelUiItem> = emptyList(),
 
     // Live Data
@@ -174,11 +253,27 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     private var lastGithubUpdate: AppUpdateInfo? = null
     private var activeDownloadingModelId: String? = null
     private var activeDownloadProgressPct: Int = 0
+    private val detectedProfile: DeviceHardwareProfile = OnboardingAdvisor.detectHardwareProfile(application).also { prof ->
+        if (!prefs.isOnboardingCompleted() &&
+            OnboardingAdvisor.recommend(prof).recommendedLlmId == OnboardingAdvisor.LLM_NONE_ID
+        ) {
+            prefs.saveSelectedStandaloneLlmId(OnboardingAdvisor.LLM_NONE_ID)
+        }
+    }
 
     private val _state = MutableStateFlow(
         CittaUiState(
             themeId = prefs.theme(),
             showOnboarding = !prefs.isOnboardingCompleted(),
+            onboardingPath = if (
+                prefs.isStandaloneMode() ||
+                (StandaloneRuntimeFactory.nativeEnginesAvailable && prefs.readDeviceToken().isNullOrBlank())
+            ) {
+                OnboardingPath.STANDALONE
+            } else {
+                OnboardingPath.SERVER
+            },
+            deviceProfile = detectedProfile,
             isPaired = !prefs.readDeviceToken().isNullOrBlank(),
             isStandaloneMode = prefs.isStandaloneMode(),
             ownerName = prefs.ownerName(),
@@ -186,6 +281,8 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
             tailscaleUrl = prefs.tailscaleUrl(),
             autoCheckUpdates = prefs.isAutoCheckUpdatesEnabled(),
             allowLlmOnBattery = prefs.allowLlmOnBattery(),
+            selectedStandaloneAsrId = prefs.selectedStandaloneAsrId(),
+            selectedStandaloneLlmId = prefs.selectedStandaloneLlmId(),
         )
     )
     val state: StateFlow<CittaUiState> = _state.asStateFlow()
@@ -251,12 +348,25 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(activeTab = tab, bannerMessage = null) }
     }
 
+    fun selectOnboardingPath(path: OnboardingPath) {
+        _state.update { it.copy(onboardingPath = path, bannerMessage = null) }
+    }
+
     fun setOnboardingStep(step: Int) {
-        _state.update { it.copy(onboardingStep = step.coerceIn(0, 4), bannerMessage = null) }
+        val maxIdx = if (_state.value.onboardingPath == OnboardingPath.STANDALONE) 3 else 4
+        _state.update { it.copy(onboardingStep = step.coerceIn(0, maxIdx), bannerMessage = null) }
     }
 
     fun reopenSetupWizard() {
-        _state.update { it.copy(showOnboarding = true, onboardingStep = 0) }
+        val preferredPath = if (_state.value.isStandaloneMode) OnboardingPath.STANDALONE else OnboardingPath.SERVER
+        _state.update {
+            it.copy(
+                showOnboarding = true,
+                onboardingStep = 0,
+                onboardingPath = preferredPath,
+                bannerMessage = null,
+            )
+        }
     }
 
     fun enterStandaloneMode() {
@@ -320,9 +430,13 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshStandaloneModelsState() {
         viewModelScope.launch(Dispatchers.IO) {
             val items = buildStandaloneModelItems()
+            val selAsr = prefs.selectedStandaloneAsrId()
+            val selLlm = prefs.selectedStandaloneLlmId()
             _state.update {
                 it.copy(
                     standaloneModels = items,
+                    selectedStandaloneAsrId = selAsr,
+                    selectedStandaloneLlmId = selLlm,
                     standaloneAsrReady = standaloneCoordinator.isAsrReady,
                     standaloneLlmReady = standaloneCoordinator.isLlmReady,
                 )
@@ -331,14 +445,36 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectStandaloneModel(modelId: String) {
+        if (modelId == OnboardingAdvisor.LLM_NONE_ID) {
+            prefs.saveSelectedStandaloneLlmId(OnboardingAdvisor.LLM_NONE_ID)
+            _state.update {
+                it.copy(
+                    selectedStandaloneLlmId = OnboardingAdvisor.LLM_NONE_ID,
+                    bannerMessage = "Using instant rule capture (0 MB extra RAM).",
+                )
+            }
+            refreshStandaloneModelsState()
+            return
+        }
         val spec = modelManager.findSpec(modelId) ?: return
         if (spec.stage == "asr") {
             prefs.saveSelectedStandaloneAsrId(spec.id)
+            _state.update {
+                it.copy(
+                    selectedStandaloneAsrId = spec.id,
+                    bannerMessage = "Selected speech model: ${spec.displayName}",
+                )
+            }
         } else {
             prefs.saveSelectedStandaloneLlmId(spec.id)
+            _state.update {
+                it.copy(
+                    selectedStandaloneLlmId = spec.id,
+                    bannerMessage = "Selected local AI model: ${spec.displayName}",
+                )
+            }
         }
         refreshStandaloneModelsState()
-        _state.update { it.copy(bannerMessage = "Selected on-device model: ${spec.displayName}") }
     }
 
     fun downloadStandaloneModel(modelId: String) {
@@ -448,6 +584,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleIncomingPairingUri(rawUri: String) {
         val parsed = CittaEndpointPolicy.parsePairingUri(rawUri) ?: return
+        _state.update { it.copy(onboardingPath = OnboardingPath.SERVER) }
         pairNode(parsed.lanUrl, parsed.tailscaleUrl, rawUri)
     }
 
@@ -493,7 +630,8 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                         activeEndpoint = activeBase,
                         lanUrl = lan,
                         tailscaleUrl = ts,
-                        onboardingStep = 1,
+                        onboardingPath = OnboardingPath.SERVER,
+                        onboardingStep = 2,
                         bannerMessage = "Paired securely with ${activeBase} (Keystore AES-256-GCM token stored).",
                     )
                 }
@@ -558,11 +696,53 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun finishOnboarding() {
-        prefs.setOnboardingCompleted(true)
         val cur = _state.value
-        _state.update { it.copy(showOnboarding = false, activeTab = MainTab.MIND) }
-        if (!cur.isPaired) return
-        saveSettingsToNode(markSetupDone = true)
+        when (cur.onboardingPath) {
+            OnboardingPath.STANDALONE -> {
+                val cleanOwner = cur.ownerName.trim().ifBlank { "Owner" }
+                prefs.saveOwnerName(cleanOwner)
+                prefs.setStandaloneMode(true)
+                prefs.setOnboardingCompleted(true)
+                val readyMsg = if (standaloneCoordinator.isAsrReady) {
+                    "Standalone mode ready — everything runs on this phone."
+                } else {
+                    "Standalone notes ready — download a speech model anytime in Models for Omi voice transcription."
+                }
+                _state.update {
+                    it.copy(
+                        showOnboarding = false,
+                        isStandaloneMode = true,
+                        isOfflineExplorerMode = false,
+                        isConnected = true,
+                        ownerName = cleanOwner,
+                        statusLabel = "On-Device",
+                        activeEndpoint = "Local SQLite (On-Device)",
+                        activeTab = MainTab.MIND,
+                        bannerMessage = readyMsg,
+                    )
+                }
+                refreshAll()
+            }
+
+            OnboardingPath.EXPLORE -> {
+                enterOfflineExplorerMode()
+            }
+
+            OnboardingPath.SERVER -> {
+                prefs.setStandaloneMode(false)
+                prefs.setOnboardingCompleted(true)
+                _state.update {
+                    it.copy(
+                        showOnboarding = false,
+                        isStandaloneMode = false,
+                        activeTab = MainTab.MIND,
+                    )
+                }
+                if (cur.isPaired) {
+                    saveSettingsToNode(markSetupDone = true)
+                }
+            }
+        }
     }
 
     fun saveSettingsToNode(markSetupDone: Boolean = false) {

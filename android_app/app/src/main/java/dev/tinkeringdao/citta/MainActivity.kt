@@ -46,7 +46,11 @@ class MainActivity : ComponentActivity() {
             val state by viewModel.state.collectAsStateWithLifecycle()
             CittaTheme(themeId = state.themeId) {
                 if (state.showOnboarding) {
-                    OnboardingWizard(state = state, vm = viewModel)
+                    OnboardingWizard(
+                        state = state,
+                        vm = viewModel,
+                        onToggleOmiClick = { handleToggleOmiClick() },
+                    )
                 } else {
                     CittaMainScreen(
                         state = state,
