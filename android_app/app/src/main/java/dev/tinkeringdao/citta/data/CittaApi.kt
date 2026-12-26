@@ -109,22 +109,17 @@ object CittaEndpointPolicy {
         val query = uri.rawQuery ?: return null
         val map = query.split("&").mapNotNull { part ->
             val idx = part.indexOf('=')
-            if (idx <= 0) null
-            else URLDecoder.decode(part.substring(0, idx), "UTF-8") to
-                URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+            if (idx <= 0) {
+                null
+            } else {
+                val key = URLDecoder.decode(part.substring(0, idx), "UTF-8")
+                val rawVal = if (key == "pin") part.substring(idx + 1).replace("+", "%2B") else part.substring(idx + 1)
+                key to URLDecoder.decode(rawVal, "UTF-8")
+            }
         }.toMap()
         val code = map["code"]?.trim().orEmpty()
         if (code.length < 10) return null
-        val rawPinFromQuery = query.split("&").mapNotNull { part ->
-            val idx = part.indexOf('=')
-            if (idx <= 0) null
-            else {
-                val key = URLDecoder.decode(part.substring(0, idx), "UTF-8")
-                if (key == "pin") URLDecoder.decode(part.substring(idx + 1).replace("+", "%2B"), "UTF-8") else null
-            }
-        }.lastOrNull()?.trim().orEmpty()
-        val decodedMapPin = map["pin"]?.trim().orEmpty()
-        val rawPin = if (isValidSpkiPin(decodedMapPin)) decodedMapPin else rawPinFromQuery
+        val rawPin = map["pin"]?.trim().orEmpty()
         return PairingPayload(
             code = code,
             lanUrl = map["lan"]?.trim().orEmpty(),
@@ -325,7 +320,7 @@ class CittaRepository(
             token = null,
             method = "POST",
             bodyJson = payload,
-            pinOverride = tlsSpkiPin.ifBlank { null },
+            pinOverride = tlsSpkiPin,
         )
         return activeBase to json.decodeFromString(PairClaimResponse.serializer(), raw)
     }

@@ -21,6 +21,7 @@ from citta.security import (
     DeceptionShield,
     DecoyReply,
     SecurityManager,
+    validate_tls_spki_pin,
 )
 
 EXPECTED_SECURITY_HEADERS = {
@@ -667,7 +668,12 @@ def test_optional_tls_spki_pin_and_deception_delay_env_config(
     monkeypatch.setenv("CITTA_DECEPTION_DELAY_MS", "-200,9500")
     assert RuntimePaths.from_env(data_dir=tmp_path / "env5").deception_delay_bounds == (0.0, 5.0)
 
-    # Malformed SPKI pins are rejected everywhere (from_env, create_pairing_challenge, ensure_bootstrap_pairing)
+    # Shared validate_tls_spki_pin strips whitespace, returns "" on empty, and rejects malformed pins
+    assert validate_tls_spki_pin("") == ""
+    assert validate_tls_spki_pin("   ") == ""
+    assert validate_tls_spki_pin(f"  {valid_pin}\n") == valid_pin
+
+    # Malformed SPKI pins are rejected everywhere with unified validation message
     sec = SecurityManager(tmp_path / "sec_pin" / "citta.db")
     malformed_pins = [
         "sha256/short=",
@@ -675,11 +681,14 @@ def test_optional_tls_spki_pin_and_deception_delay_env_config(
         "sha256/" + ("A" * 44),
         "sha256/" + ("_" * 43) + "=",
     ]
+    expected_msg = r"TLS SPKI pin must match 'sha256/<44-char-base64>'\."
     for bad_pin in malformed_pins:
+        with pytest.raises(ValueError, match=expected_msg):
+            validate_tls_spki_pin(bad_pin)
         monkeypatch.setenv("CITTA_TLS_SPKI_PIN", bad_pin)
-        with pytest.raises(ValueError, match="CITTA_TLS_SPKI_PIN"):
+        with pytest.raises(ValueError, match=expected_msg):
             RuntimePaths.from_env(data_dir=tmp_path / "bad_env")
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=expected_msg):
             sec.create_pairing_challenge(tls_spki_pin=bad_pin)
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError, match=expected_msg):
             sec.ensure_bootstrap_pairing(tls_spki_pin=bad_pin)

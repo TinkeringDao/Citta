@@ -20,7 +20,17 @@ from argon2.exceptions import InvalidHashError, VerifyMismatchError
 
 VALID_SCOPES = frozenset({"device", "admin", "mcp"})
 TOKEN_PREFIX = "citta_"
-_TLS_SPKI_PIN_RE = re.compile(r"sha256/[A-Za-z0-9+/]{43}=")
+_TLS_SPKI_PIN_RE = re.compile(r"^sha256/[A-Za-z0-9+/]{43}=$")
+
+
+def validate_tls_spki_pin(value: str) -> str:
+    """Validate and strip an optional TLS SPKI SHA-256 pin ('sha256/<44-char-base64>')."""
+    clean = (value or "").strip()
+    if not clean:
+        return ""
+    if not _TLS_SPKI_PIN_RE.fullmatch(clean):
+        raise ValueError("TLS SPKI pin must match 'sha256/<44-char-base64>'.")
+    return clean
 
 
 class PairingClaimError(ValueError):
@@ -112,9 +122,7 @@ class SecurityManager:
         scopes: set[str] | frozenset[str] = frozenset({"device", "admin"}),
         ttl_seconds: int | None = None,
     ) -> PairingChallenge:
-        clean_pin = (tls_spki_pin or "").strip()
-        if clean_pin and not _TLS_SPKI_PIN_RE.fullmatch(clean_pin):
-            raise ValueError("tls_spki_pin must be 'sha256/<44-char-base64>'")
+        clean_pin = validate_tls_spki_pin(tls_spki_pin)
         norm_scopes = frozenset(scopes & VALID_SCOPES) or frozenset({"device"})
         session_id = secrets.token_hex(8)
         raw_secret = secrets.token_urlsafe(32)
@@ -163,9 +171,7 @@ class SecurityManager:
         tls_spki_pin: str = "",
     ) -> PairingChallenge | None:
         """Emit a fresh first-boot pairing challenge if no device has paired yet."""
-        clean_pin = (tls_spki_pin or "").strip()
-        if clean_pin and not _TLS_SPKI_PIN_RE.fullmatch(clean_pin):
-            raise ValueError("tls_spki_pin must be 'sha256/<44-char-base64>'")
+        clean_pin = validate_tls_spki_pin(tls_spki_pin)
         if self.has_active_devices():
             return None
         return self.create_pairing_challenge(

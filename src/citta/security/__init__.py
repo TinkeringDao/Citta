@@ -7,6 +7,7 @@ from citta.security.auth import (
     PairingChallenge,
     PairingClaimError,
     SecurityManager,
+    validate_tls_spki_pin,
 )
 from citta.security.deception import (
     EXAMPLE_HONEY_TOKEN,
@@ -46,4 +47,5 @@ __all__ = [
     "safe_egress_request",
     "safe_egress_stream",
     "validate_egress_url",
+    "validate_tls_spki_pin",
 ]

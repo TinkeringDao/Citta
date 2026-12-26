@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import sqlite3
 import threading
 import time
@@ -19,9 +18,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
-from citta.security import validate_egress_url
-
-_TLS_SPKI_PIN_RE = re.compile(r"sha256/[A-Za-z0-9+/]{43}=")
+from citta.security import validate_egress_url, validate_tls_spki_pin
 
 SECRET_KEYS = frozenset(
     {
@@ -87,19 +84,13 @@ class RuntimePaths(BaseModel):
     @field_validator("tls_spki_pin")
     @classmethod
     def _validate_tls_spki_pin(cls, value: str) -> str:
-        clean = (value or "").strip()
-        if clean and not _TLS_SPKI_PIN_RE.fullmatch(clean):
-            raise ValueError("CITTA_TLS_SPKI_PIN must be 'sha256/<44-char-base64>'")
-        return clean
+        return validate_tls_spki_pin(value)
 
     @classmethod
     def from_env(cls, data_dir: Path | str | None = None) -> RuntimePaths:
         base = Path(data_dir or os.getenv("CITTA_DATA_DIR", "./data")).resolve()
         models = Path(os.getenv("CITTA_MODELS_DIR", str(base / "models"))).resolve()
         db = Path(os.getenv("CITTA_DB_PATH", str(base / "citta.db"))).resolve()
-        tls_pin = os.getenv("CITTA_TLS_SPKI_PIN", "").strip()
-        if tls_pin and not _TLS_SPKI_PIN_RE.fullmatch(tls_pin):
-            raise ValueError("CITTA_TLS_SPKI_PIN must be 'sha256/<44-char-base64>'")
         delay_bounds = _parse_deception_delay_ms(os.getenv("CITTA_DECEPTION_DELAY_MS", "650,1650"))
         return cls(
             data_dir=base,
@@ -112,7 +103,7 @@ class RuntimePaths(BaseModel):
             tailscale_url=os.getenv("CITTA_TAILSCALE_URL", "").strip(),
             llm_supervisor_url=os.getenv("CITTA_LLM_SUPERVISOR_URL", "").strip(),
             llm_supervisor_secret=os.getenv("CITTA_LLM_SUPERVISOR_SECRET", "").strip(),
-            tls_spki_pin=tls_pin,
+            tls_spki_pin=os.getenv("CITTA_TLS_SPKI_PIN", ""),
             deception_delay_bounds=delay_bounds,
         )
 

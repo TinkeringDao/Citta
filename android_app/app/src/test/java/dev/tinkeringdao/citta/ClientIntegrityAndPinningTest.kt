@@ -5,7 +5,12 @@ import dev.tinkeringdao.citta.data.CittaEndpointPolicy
 import dev.tinkeringdao.citta.data.CittaRepository
 import dev.tinkeringdao.citta.data.SecurePrefs
 import dev.tinkeringdao.citta.security.ClientIntegrity
+import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -192,6 +197,13 @@ class ClientIntegrityAndPinningTest {
         assertNotNull(parsedRaw)
         assertEquals(VALID_PIN, parsedRaw!!.tlsSpkiPin)
 
+        val mixedEncodedPin = "sha256%2F47DEQpj8HBSa+/TImW%2B5JCeuQeRkm5NMpJWZG3hSuFU%3D"
+        val uriWithMixedPin =
+            "citta://pair?v=1&code=abc123456789.secret987654&ts=https%3A%2F%2Fcitta.example.ts.net&pin=$mixedEncodedPin"
+        val parsedMixed = CittaEndpointPolicy.parsePairingUri(uriWithMixedPin)
+        assertNotNull(parsedMixed)
+        assertEquals(VALID_PIN, parsedMixed!!.tlsSpkiPin)
+
         val uriWithoutPin =
             "citta://pair?v=1&code=abc123456789.secret987654&ts=https%3A%2F%2Fcitta.example.ts.net"
         val parsedNoPin = CittaEndpointPolicy.parsePairingUri(uriWithoutPin)
@@ -242,6 +254,69 @@ class ClientIntegrityAndPinningTest {
             claimClient.certificatePinner.findMatchingPins("citta.example.ts.net").map { it.toString() },
         )
         assertTrue(claimClient.certificatePinner.findMatchingPins("api.github.com").isEmpty())
+
+        // In-place unpinned re-pairing (pinOverride = "") bypasses stale tlsPinProvider and returns baseClient
+        assertSame(
+            baseClient,
+            pinnedRepo.clientForBase(
+                baseClient = baseClient,
+                baseUrl = "https://citta.example.ts.net",
+                pinOverride = "",
+            ),
+        )
+    }
+
+    @Test
+    fun claimPairingWithEmptyPinBypassesStaleStoredPinWhileSteadyStateEnforcesIt() = runTest {
+        val observedHostPins = mutableListOf<List<String>>()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val callClient = chain.call().javaClass.getMethod("getClient").invoke(chain.call()) as OkHttpClient
+                observedHostPins += callClient.certificatePinner
+                    .findMatchingPins(chain.request().url.host)
+                    .map { it.toString() }
+                val body = if (chain.request().url.encodedPath == "/v1/pair/claim") {
+                    """{"token":"citta_0123456789abcdef.secret","token_id":"0123456789abcdef","device_name":"Phone"}"""
+                } else {
+                    """{"status":"ok"}"""
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val pinnedRepo = CittaRepository(tlsPinProvider = { VALID_PIN })
+        val clientField = CittaRepository::class.java.getDeclaredField("client").apply { isAccessible = true }
+        clientField.set(pinnedRepo, fakeClient)
+
+        // 1. Steady-state call passes pinOverride = null -> enforces stored VALID_PIN
+        pinnedRepo.getJson("", "https://citta.example.ts.net", "citta_tok", "/v1/status")
+        assertEquals(listOf(VALID_PIN), observedHostPins.last())
+
+        // 2. Direct in-place unpinned re-pairing (tlsSpkiPin = "") must connect unpinned, NOT fall back to stale VALID_PIN
+        pinnedRepo.claimPairing(
+            lanUrl = "",
+            tailscaleUrl = "https://citta.example.ts.net",
+            code = "0123456789abcdef.secret",
+            deviceName = "Phone",
+            tlsSpkiPin = "",
+        )
+        assertEquals(emptyList<String>(), observedHostPins.last())
+
+        // 3. Direct re-pairing with a new pin uses OVERRIDE_PIN instead of stale VALID_PIN
+        pinnedRepo.claimPairing(
+            lanUrl = "",
+            tailscaleUrl = "https://citta.example.ts.net",
+            code = "0123456789abcdef.secret",
+            deviceName = "Phone",
+            tlsSpkiPin = OVERRIDE_PIN,
+        )
+        assertEquals(listOf(OVERRIDE_PIN), observedHostPins.last())
     }
 
     private fun inMemorySharedPreferences(backing: MutableMap<String, Any?>): SharedPreferences {
