@@ -7,8 +7,8 @@
 </p>
 
 <p align="center">
-  <strong>Self-hosted wearable memory system for Omi CV1 (<code>BLE</code> + <code>SD</code>) hardware.</strong><br />
-  Zero-cloud audio custody, local multilingual ASR &amp; speaker gating, embedded hybrid search, 24h pendant telemetry, optional custom CV1 firmware, active API defense, and an Android companion.
+  <strong>Self-hosted, zero-cloud alternative to Omi AI for Omi CV1 (<code>BLE</code> + <code>SD</code>) pendants.</strong><br />
+  Local multilingual ASR &amp; speaker gating, embedded hybrid search, 24h pendant telemetry, optional custom CV1 firmware, active API defense, and an Android companion — $0/month, Apache-2.0.
 </p>
 
 <p align="center">
@@ -27,6 +27,7 @@
   <a href="#3-tier-custody--local-memory-pipeline">Pipeline</a> &nbsp;·&nbsp;
   <a href="#android-companion">Android</a> &nbsp;·&nbsp;
   <a href="#defense-in-depth-security">Security</a> &nbsp;·&nbsp;
+  <a href="#frequently-asked-questions">FAQ</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick Start</a>
 </p>
 
@@ -34,7 +35,7 @@
 
 ## Citta vs. Official Omi
 
-Citta is an independent, Apache-2.0 self-hosted alternative to the official Based Hardware app and cloud for **Omi Consumer Version 1 (CV1)** pendants. It trades Omi's managed cloud ecosystem for local ownership, zero subscription caps, hardened self-hosting, and direct hardware access.
+Citta is an independent, Apache-2.0 self-hosted alternative to the official Based Hardware **Omi AI** app and cloud for **Omi Consumer Version 1 (CV1)** pendants. It trades Omi's managed cloud ecosystem for local ownership, zero subscription caps, hardened self-hosting, and direct hardware access.
 
 | Dimension | Citta (Self-Hosted) | Official Omi App & Cloud |
 | :--- | :--- | :--- |
@@ -197,6 +198,28 @@ Native Jetpack Compose companion (`dev.tinkeringdao.citta`, Android 12+, R8-mini
 
 ---
 
+## Frequently Asked Questions
+
+### Can I use an Omi AI pendant without a monthly subscription?
+Yes. Citta is Apache-2.0 open source and costs **\$0/month** with no account, no cloud transcription minute cap, no Ask-query cap, and no fair-use throttling. Official Omi caps its free tier at 300 cloud minutes and 30 queries per month and charges \$29.99/month (\$269.91/year) for Omi Pro.
+
+### How do I self-host Omi without Firebase, Pinecone, or cloud lock-in?
+Run `docker compose up -d` on any Linux host, mini-PC, or NAS and pair the Citta Android companion via a one-time 256-bit secret over LAN or Tailscale HTTPS. Unlike the official Omi backend (which requires 10+ cloud services and compiles custom server URLs out of App Store/Play Store release builds), Citta runs locally in two hardened containers backed by a single SQLite file.
+
+### Does Citta store raw audio or send transcripts to Omi Cloud?
+No. Citta decodes Opus/WAV/PCM frames ephemerally in memory and never writes raw audio archives to disk, and zero bytes are sent to Omi Cloud. Both live BLE streaming and offline SD NAND catch-up transcribe locally on CPU via `Parakeet-TDT-0.6B-v3`, `faster-whisper`, or `IndicConformer-600M`.
+
+### Can Citta unlock the dormant IMU and Wi-Fi 6 chip on Omi CV1?
+Yes. Stock Omi CV1 firmware leaves the onboard `ST LSM6DS3TR-C` 6-axis IMU dormant (except System OFF RTC) and disables the soldered `Nordic nRF7002` Wi-Fi 6 radio. Citta's optional [`3.0.27-citta`](firmware/citta_cv1_v3_0_27/) Zephyr overlay activates the IMU (26 Hz accel, pedometer, tap, die temperature, worn/desk state) and power-gated Wi-Fi 6 scan (`0 uA` idle) inside the fixed 941 KB app slot, with 1-tap BLE MCUmgr rollback to official `3.0.26`.
+
+### Does Citta work with GrapheneOS, LineageOS, or external AI assistants via MCP?
+Yes. Android runtime integrity checks strictly for active instrumentation (`Frida`/`ptrace`) with zero root, bootloader, or Google Play Integrity checks, so `GrapheneOS`, `CalyxOS`, and `LineageOS` work out of the box. External assistants (Claude, Cursor, OpenClaw) connect directly to your node's authenticated `/mcp` endpoint using `mcp`-scoped Bearer tokens.
+
+### Does Citta support iOS, macOS desktop, or third-party wearables?
+Not currently. Citta targets **Omi CV1 (`FW >= 3.0.20`)** with an Android 12+ companion and a self-hosted Linux/Docker node (though the REST and `/mcp` APIs are platform-agnostic). If you need iOS, Apple Watch, macOS screen Rewind, or Limitless/Bee/PLAUD/Ray-Ban Meta connectors, the official Omi app is a better fit.
+
+---
+
 ## Quick Start
 
 ```bash
@@ -231,6 +254,7 @@ cd android_app && ./gradlew testDebugUnitTest
 
 ## Documentation & Attribution
 
+- **[Citta Overview & Omi AI Comparison](https://tinkeringdao.dev/citta/)** · **[Engineering Writeup](https://tinkeringdao.dev/log/citta-wearable-memory-deterministic-gates/)** · **[Interactive 3D Architecture Explorer](https://tinkeringdao.dev/interactive/citta-architecture.html)**
 - [`docs/MODELS_AND_PROFILES.md`](docs/MODELS_AND_PROFILES.md) — Curated SHA-256 model catalog, Compose profiles (`tailscale`, `hindsight`, `qdrant`, `ollama`, GPU), and `/mcp` client config.
 - [`docs/PERSONAL_OVERLAY.md`](docs/PERSONAL_OVERLAY.md) — Attaching existing LAN/NAS services via gitignored `.env` and `docker-compose.override.yml`.
 - [`CITATION.cff`](CITATION.cff) · [`NOTICE`](NOTICE) · [`LICENSE`](LICENSE) (`Apache-2.0`) · [`LEGAL.md`](LEGAL.md) · [`SECURITY.md`](https://github.com/TinkeringDao/.github/blob/main/SECURITY.md)
