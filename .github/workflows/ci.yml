@@ -85,7 +85,10 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [[ ! -d "$SDK_ROOT/ndk/29.0.13113456" || ! -d "$SDK_ROOT/cmake/3.31.6" ]]; then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;29.0.13113456" "cmake;3.31.6" >/dev/null
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+            set -o pipefail
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install "ndk;29.0.13113456" "cmake;3.31.6"
           fi
           ./scripts/fetch_standalone_native_deps.sh
 
