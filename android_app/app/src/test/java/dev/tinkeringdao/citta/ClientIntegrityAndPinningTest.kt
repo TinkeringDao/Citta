@@ -301,7 +301,7 @@ class ClientIntegrityAndPinningTest {
                     .findMatchingPins(chain.request().url.host)
                     .map { it.toString() }
                 val body = if (chain.request().url.encodedPath == "/v1/pair/claim") {
-                    """{"token":"citta_0123456789abcdef.secret","token_id":"0123456789abcdef","device_name":"Phone"}"""
+                    """{"token":"stub","token_id":"0000000000000000","device_name":"Phone"}"""
                 } else {
                     """{"status":"ok"}"""
                 }
