@@ -661,7 +661,7 @@ private fun ModelsAndMemoryTab(state: CittaUiState, vm: CittaViewModel) {
     if (state.isStandaloneMode) {
         if (!state.nativeStandaloneAvailable) {
             CittaInlineBanner(
-                "You are running the lightweight Companion APK. Install citta-v1.5.0-standalone-arm64.apk from GitHub Releases for native sherpa-onnx speech recognition and llama.cpp LLM inference on your phone.",
+                "You are running the lightweight Companion APK. Install citta-v${BuildConfig.VERSION_NAME}-standalone-arm64.apk from GitHub Releases for native sherpa-onnx speech recognition and llama.cpp LLM inference on your phone.",
             )
         }
 
@@ -687,15 +687,48 @@ private fun ModelsAndMemoryTab(state: CittaUiState, vm: CittaViewModel) {
         CittaSection(
             title = "On-device LLM (llama.cpp)",
             trailing = {
+                val llmStatus = when {
+                    state.selectedStandaloneLlmId == OnboardingAdvisor.LLM_NONE_ID -> "Rules only"
+                    state.standaloneLlmReady -> "Ready"
+                    else -> "Optional"
+                }
                 Text(
-                    text = if (state.standaloneLlmReady) "Ready" else "Optional",
+                    text = llmStatus,
                     color = if (state.standaloneLlmReady) palette.success else palette.inkMuted,
                     fontSize = 12.sp,
                 )
             },
         ) {
-            llmModels.forEachIndexed { idx, m ->
-                if (idx > 0) CittaHairline()
+            val rulesOnlySelected = state.selectedStandaloneLlmId == OnboardingAdvisor.LLM_NONE_ID
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(if (rulesOnlySelected) palette.surfaceSubtle else palette.surface)
+                    .clickable { vm.selectStandaloneModel(OnboardingAdvisor.LLM_NONE_ID) }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Instant rule capture only",
+                        color = palette.inkPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "0 MB · Deterministic task extraction and FTS5 search with near-zero battery use",
+                        color = palette.inkMuted,
+                        fontSize = 12.sp,
+                    )
+                }
+                if (rulesOnlySelected) {
+                    Text("Active", color = palette.success, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            llmModels.forEach { m ->
+                CittaHairline()
                 StandaloneModelRow(model = m, vm = vm)
             }
             CittaHairline()

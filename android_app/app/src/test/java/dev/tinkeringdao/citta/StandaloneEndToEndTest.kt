@@ -1,8 +1,11 @@
 package dev.tinkeringdao.citta
 
+import android.app.Application
+import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.tinkeringdao.citta.data.CustodySpoolStore
 import dev.tinkeringdao.citta.data.LocalMemoryStore
+import dev.tinkeringdao.citta.data.SecurePrefs
 import dev.tinkeringdao.citta.proto.OmiProtocolCore
 import dev.tinkeringdao.citta.standalone.ExtractedTodo
 import dev.tinkeringdao.citta.standalone.ExtractedWaitingOn
@@ -13,6 +16,12 @@ import dev.tinkeringdao.citta.standalone.OnDeviceModelArtifact
 import dev.tinkeringdao.citta.standalone.OnDeviceModelManager
 import dev.tinkeringdao.citta.standalone.OnDeviceModelSpec
 import dev.tinkeringdao.citta.standalone.StandalonePipelineCoordinator
+import dev.tinkeringdao.citta.theme.CittaThemeId
+import dev.tinkeringdao.citta.ui.CittaViewModel
+import dev.tinkeringdao.citta.ui.DeviceHardwareProfile
+import dev.tinkeringdao.citta.ui.MainTab
+import dev.tinkeringdao.citta.ui.OnboardingAdvisor
+import dev.tinkeringdao.citta.ui.OnboardingPath
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -298,5 +307,73 @@ class StandaloneEndToEndTest {
         )
         assertTrue(mgr.downloadModel(badSpec).isFailure)
         assertFalse(File(mgr.modelDir(badSpec.id), "x.bin.part").exists())
+    }
+
+    @Test
+    fun onboardingAdvisor_recommendsModelsMatchingPhoneRamAndFreeStorage() {
+        val lowRam = DeviceHardwareProfile(totalRamMb = 3_800L, availableStorageMb = 12_000L)
+        val lowRec = OnboardingAdvisor.recommend(lowRam)
+        assertEquals(OnboardingAdvisor.LLM_NONE_ID, lowRec.recommendedLlmId)
+        assertFalse(lowRec.canRunCompactLlm)
+        assertFalse(lowRec.canRunExtendedLlm)
+
+        val midRam = DeviceHardwareProfile(totalRamMb = 6_000L, availableStorageMb = 12_000L)
+        val midRec = OnboardingAdvisor.recommend(midRam)
+        assertEquals(OnDeviceModelManager.GEMMA_3_1B_ID, midRec.recommendedLlmId)
+        assertTrue(midRec.canRunCompactLlm)
+        assertFalse(midRec.canRunExtendedLlm)
+
+        val highRam = DeviceHardwareProfile(totalRamMb = 12_000L, availableStorageMb = 20_000L)
+        val highRec = OnboardingAdvisor.recommend(highRam)
+        assertEquals(OnDeviceModelManager.GEMMA_3_1B_ID, highRec.recommendedLlmId)
+        assertTrue(highRec.canRunCompactLlm)
+        assertTrue(highRec.canRunExtendedLlm)
+
+        val tightStorage = DeviceHardwareProfile(totalRamMb = 8_000L, availableStorageMb = 900L)
+        assertFalse(OnboardingAdvisor.hasStorageForModel(tightStorage, 810))
+        assertEquals(OnboardingAdvisor.LLM_NONE_ID, OnboardingAdvisor.recommend(tightStorage).recommendedLlmId)
+    }
+
+    @Test
+    fun guidedStandaloneOnboarding_persistsOwnerLanguageLlmChoiceAndEntersMindTab() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.getSharedPreferences("citta_secure_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+
+        val vm = CittaViewModel(app)
+        assertTrue(vm.state.value.showOnboarding)
+
+        vm.selectOnboardingPath(OnboardingPath.STANDALONE)
+        assertEquals(OnboardingPath.STANDALONE, vm.state.value.onboardingPath)
+
+        vm.setOnboardingStep(1)
+        assertEquals(1, vm.state.value.onboardingStep)
+        vm.updateIdentityDraft("Maya", "Citta Node")
+
+        vm.setOnboardingStep(2)
+        vm.selectStandaloneModel(OnDeviceModelManager.INDICCONFORMER_ML_ID)
+        vm.selectStandaloneModel(OnboardingAdvisor.LLM_NONE_ID)
+        vm.toggleAllowLlmOnBattery(false)
+
+        vm.setOnboardingStep(3)
+        assertEquals(3, vm.state.value.onboardingStep)
+        vm.selectTheme(CittaThemeId.GRUVBOX)
+
+        vm.finishOnboarding()
+
+        val finalState = vm.state.value
+        assertFalse(finalState.showOnboarding)
+        assertTrue(finalState.isStandaloneMode)
+        assertEquals("Maya", finalState.ownerName)
+        assertEquals(MainTab.MIND, finalState.activeTab)
+        assertEquals(CittaThemeId.GRUVBOX, finalState.themeId)
+
+        val prefs = SecurePrefs(app)
+        assertTrue(prefs.isOnboardingCompleted())
+        assertTrue(prefs.isStandaloneMode())
+        assertEquals("Maya", prefs.ownerName())
+        assertEquals(OnDeviceModelManager.INDICCONFORMER_ML_ID, prefs.selectedStandaloneAsrId())
+        assertEquals(OnboardingAdvisor.LLM_NONE_ID, prefs.selectedStandaloneLlmId())
+        assertFalse(prefs.allowLlmOnBattery())
+        assertEquals(CittaThemeId.GRUVBOX, prefs.theme())
     }
 }
