@@ -18,6 +18,7 @@ import dev.tinkeringdao.citta.data.CittaEndpointPolicy
 import dev.tinkeringdao.citta.data.CittaRepository
 import dev.tinkeringdao.citta.data.CustodySpoolStore
 import dev.tinkeringdao.citta.data.EpisodeDto
+import dev.tinkeringdao.citta.data.LocalMemoryStore
 import dev.tinkeringdao.citta.data.MemoryBucketDto
 import dev.tinkeringdao.citta.data.MemoryGapDto
 import dev.tinkeringdao.citta.data.MemoryItemDto
@@ -62,6 +63,7 @@ data class CittaUiState(
     val onboardingStep: Int = 0, // 0=Pair, 1=Identity, 2=Models, 3=Memory, 4=Theme
     val activeTab: MainTab = MainTab.MIND,
     val isPaired: Boolean = false,
+    val isStandaloneMode: Boolean = false,
     val isOfflineExplorerMode: Boolean = false,
     val isConnected: Boolean = false,
     val statusLabel: String = "Unpaired",
@@ -140,6 +142,7 @@ data class CittaUiState(
 
 class CittaViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = SecurePrefs(application)
+    private val localStore = LocalMemoryStore(application)
     private val repo = CittaRepository(tlsPinProvider = { prefs.tlsSpkiPin() })
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private var lastNodeVersion: String? = null
@@ -151,6 +154,8 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
             themeId = prefs.theme(),
             showOnboarding = !prefs.isOnboardingCompleted(),
             isPaired = !prefs.readDeviceToken().isNullOrBlank(),
+            isStandaloneMode = prefs.isStandaloneMode(),
+            ownerName = prefs.ownerName(),
             lanUrl = prefs.lanUrl(),
             tailscaleUrl = prefs.tailscaleUrl(),
             autoCheckUpdates = prefs.isAutoCheckUpdatesEnabled(),
@@ -183,7 +188,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update { it.copy(omiSpooledBatches = pending) }
             }
         }
-        if (_state.value.isPaired) {
+        if (_state.value.isPaired || _state.value.isStandaloneMode) {
             refreshAll()
         } else {
             runExplorerFeature("wake_command", _state.value.explorerSampleInput)
@@ -217,6 +222,34 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reopenSetupWizard() {
         _state.update { it.copy(showOnboarding = true, onboardingStep = 0) }
+    }
+
+    fun enterStandaloneMode() {
+        prefs.setStandaloneMode(true)
+        prefs.setOnboardingCompleted(true)
+        _state.update {
+            it.copy(
+                showOnboarding = false,
+                isStandaloneMode = true,
+                isOfflineExplorerMode = false,
+                isConnected = true,
+                statusLabel = "On-Device",
+                activeEndpoint = "Local SQLite (On-Device)",
+                activeTab = MainTab.MIND,
+                bannerMessage = "Standalone Phone Mode active — 100% local SQLite storage with zero server required.",
+            )
+        }
+        refreshAll()
+    }
+
+    fun addStandaloneNote(transcript: String) {
+        val clean = transcript.trim()
+        if (clean.isEmpty()) return
+        val owner = _state.value.ownerName.ifBlank { "Owner" }
+        viewModelScope.launch(Dispatchers.IO) {
+            localStore.addEpisodeWithExtraction(clean, ownerName = owner, source = "phone_standalone")
+            refreshAll()
+        }
     }
 
     fun enterOfflineExplorerMode() {
@@ -486,8 +519,29 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshAll() {
-        val token = prefs.readDeviceToken() ?: return
         val cur = _state.value
+        if (cur.isStandaloneMode) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val memories = localStore.listMemories(limit = 100)
+                val episodes = localStore.listEpisodes(limit = 20)
+                val todos = localStore.listTodos()
+                val waiting = localStore.listWaitingOn()
+                _state.update {
+                    it.copy(
+                        isBusy = false,
+                        isConnected = true,
+                        statusLabel = "On-Device",
+                        activeEndpoint = "Local SQLite (On-Device)",
+                        memories = memories,
+                        episodes = episodes,
+                        todos = todos,
+                        waitingOn = waiting,
+                    )
+                }
+            }
+            return
+        }
+        val token = prefs.readDeviceToken() ?: return
         viewModelScope.launch {
             _state.update { it.copy(isBusy = true) }
             try {
@@ -654,9 +708,16 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     fun askCitta(question: String) {
         val q = question.trim()
         if (q.isEmpty()) return
-        val token = prefs.readDeviceToken()
         val cur = _state.value
         _state.update { it.copy(askQuery = q) }
+        if (cur.isStandaloneMode) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val answer = localStore.askLocal(q)
+                _state.update { it.copy(askAnswer = answer) }
+            }
+            return
+        }
+        val token = prefs.readDeviceToken()
         if (token.isNullOrBlank()) {
             _state.update {
                 it.copy(
@@ -683,8 +744,15 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleTodoDone(todo: TodoItemDto) {
         val next = if (todo.status == "done") "open" else "done"
-        val token = prefs.readDeviceToken() ?: return
         val cur = _state.value
+        if (cur.isStandaloneMode) {
+            viewModelScope.launch(Dispatchers.IO) {
+                localStore.updateTodoStatus(todo.id, next)
+                refreshAll()
+            }
+            return
+        }
+        val token = prefs.readDeviceToken() ?: return
         viewModelScope.launch {
             try {
                 repo.patchJson(
@@ -780,8 +848,15 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportMarkdownPreview() {
-        val token = prefs.readDeviceToken()
         val cur = _state.value
+        if (cur.isStandaloneMode) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val md = localStore.exportMarkdownArchive()
+                _state.update { it.copy(lastExportPreview = md, bannerMessage = "On-device Markdown export generated (${md.length} bytes).") }
+            }
+            return
+        }
+        val token = prefs.readDeviceToken()
         if (token.isNullOrBlank()) {
             _state.update {
                 it.copy(
@@ -802,15 +877,17 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unpairNode() {
         pauseOmiRelay()
+        prefs.setStandaloneMode(false)
         prefs.clearSession()
         _state.update {
             it.copy(
                 isPaired = false,
+                isStandaloneMode = false,
                 isConnected = false,
                 statusLabel = "Unpaired",
                 showOnboarding = true,
                 onboardingStep = 0,
-                bannerMessage = "Device token cleared from Android Keystore.",
+                bannerMessage = "Device session cleared.",
             )
         }
     }

@@ -15,9 +15,23 @@ android {
         targetSdk = 35
         versionCode = 8
         versionName = "1.4.1"
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    flavorDimensions += "mode"
+    productFlavors {
+        create("companion") {
+            dimension = "mode"
+            buildConfigField("boolean", "STANDALONE_SUPPORTED", "false")
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            }
+        }
+        create("standalone") {
+            dimension = "mode"
+            buildConfigField("boolean", "STANDALONE_SUPPORTED", "true")
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
         }
     }
 

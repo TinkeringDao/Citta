@@ -186,6 +186,12 @@ fun OnboardingWizard(
                 )
                 Spacer(Modifier.height(10.dp))
                 CittaSecondaryButton(
+                    text = "Run on this phone (Standalone · no PC)",
+                    onClick = { vm.enterStandaloneMode() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                CittaSecondaryButton(
                     text = "Explore offline first",
                     onClick = { vm.enterOfflineExplorerMode() },
                     modifier = Modifier.fillMaxWidth(),
