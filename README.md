@@ -21,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="#why-citta">Philosophy</a> &nbsp;·&nbsp;
   <a href="#citta-vs-official-omi">Citta vs. Omi</a> &nbsp;·&nbsp;
   <a href="#features-at-a-glance">Features</a> &nbsp;·&nbsp;
   <a href="#omi-cv1-hardware--custom-firmware">Hardware &amp; Firmware</a> &nbsp;·&nbsp;
@@ -33,9 +34,19 @@
 
 ---
 
+## Why Citta
+
+*Citta* (चित्त) means mind-heart — awareness, attention, and the quiet vessel that holds what we notice and intend.
+
+Every human moves through a veil of amnesia at different gradients: the small promises made in passing, a clear thought that fades before you reach a desk, the words of someone you care for, and the deeper forgetting that arrives with fatigue, stress, or age. Citta is an effort to collaborate with technology to bridge that veil — quietly, locally, and without taking custody of your life — so that remembrance is honored.
+
+That work begins with gratitude. **[Based Hardware](https://omi.me)** built something genuinely rare in the **Omi CV1**: a 25.5 mm machined-aluminum wearable with dual PDM microphones, onboard SD NAND, an nRF5340, IMU, and Wi-Fi 6 — and chose to open its hardware and firmware under the MIT license ([`BasedHardware/omi`](https://github.com/BasedHardware/omi)). Citta exists in conversation with that craft. It offers an independent, self-hosted software path for owners who want to pair Omi's hardware with fully local memory, zero cloud dependency, and direct stewardship of the silicon they wear.
+
+---
+
 ## Citta vs. Official Omi
 
-Citta is an independent, Apache-2.0 self-hosted alternative to the official Based Hardware **Omi AI** app and cloud for **Omi Consumer Version 1 (CV1)** pendants. It trades Omi's managed cloud ecosystem for local ownership, zero subscription caps, hardened self-hosting, and direct hardware access.
+Based Hardware's official **Omi AI** app provides a managed cloud ecosystem across iOS, macOS, and third-party wearables. Citta is an independent, Apache-2.0 self-hosted alternative for **Omi Consumer Version 1 (CV1)** owners who prefer local ownership, zero subscription caps, hardened self-hosting, and direct hardware access.
 
 | Dimension | Citta (Self-Hosted) | Official Omi App & Cloud |
 | :--- | :--- | :--- |
