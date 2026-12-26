@@ -140,7 +140,7 @@ data class CittaUiState(
 
 class CittaViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = SecurePrefs(application)
-    private val repo = CittaRepository()
+    private val repo = CittaRepository(tlsPinProvider = { prefs.tlsSpkiPin() })
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private var lastNodeVersion: String? = null
     private var lastNodeReleasesUrl: String? = null
@@ -235,7 +235,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun handleIncomingPairingUri(rawUri: String) {
         val parsed = CittaEndpointPolicy.parsePairingUri(rawUri) ?: return
-        pairNode(parsed.lanUrl, parsed.tailscaleUrl, parsed.code)
+        pairNode(parsed.lanUrl, parsed.tailscaleUrl, rawUri)
     }
 
     fun pairNode(lanInput: String, tailscaleInput: String, rawCodeOrUri: String) {
@@ -243,6 +243,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         val lan = (parsed?.lanUrl?.ifBlank { lanInput } ?: lanInput).trim().trimEnd('/')
         val ts = (parsed?.tailscaleUrl?.ifBlank { tailscaleInput } ?: tailscaleInput).trim().trimEnd('/')
         val code = (parsed?.code ?: rawCodeOrUri).trim()
+        val tlsPin = parsed?.tlsSpkiPin.orEmpty()
 
         if (lan.isBlank() && ts.isBlank()) {
             _state.update { it.copy(bannerMessage = "Enter a LAN URL, a Tailscale HTTPS URL, or paste a citta://pair URI.") }
@@ -265,9 +266,10 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(isBusy = true, bannerMessage = null) }
             try {
                 val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Citta Android" }
-                val (activeBase, claimed) = repo.claimPairing(lan, ts, code, deviceName)
+                val (activeBase, claimed) = repo.claimPairing(lan, ts, code, deviceName, tlsSpkiPin = tlsPin)
                 prefs.saveDeviceToken(claimed.token)
                 prefs.saveEndpoints(lan, ts)
+                prefs.saveTlsSpkiPin(tlsPin)
                 _state.update {
                     it.copy(
                         isBusy = false,
