@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import time
+from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.testclient import TestClient
 
+from citta.api.server import create_app
+from citta.config import RuntimePaths
 from citta.security import (
     EXAMPLE_HONEY_TOKEN,
     HONEY_TOKEN_PREFIX,
     DeceptionMiddleware,
     DeceptionShield,
     DecoyReply,
+    SecurityManager,
 )
 
 EXPECTED_SECURITY_HEADERS = {
@@ -412,3 +417,269 @@ async def test_max_concurrent_tarpits_saturation_and_recovery() -> None:
     disabled = DeceptionShield(max_concurrent_tarpits=4, delay_bounds=(0.0, 0.0))
     assert await disabled.maybe_tarpit() is False
     assert disabled.summary()["active_tarpits"] == 0
+
+
+def _make_gateway_app(tmp_path: Path, *, tls_spki_pin: str = "") -> FastAPI:
+    paths = RuntimePaths(
+        data_dir=tmp_path,
+        db_path=tmp_path / "citta.db",
+        models_dir=tmp_path / "models",
+        lan_url="http://198.51.100.10:8000",
+        tailscale_url="https://citta.example.ts.net",
+        tls_spki_pin=tls_spki_pin,
+    )
+    return create_app(paths=paths, enable_mdns=False, resolve_egress_dns=False)
+
+
+def _pair_gateway_admin(client: TestClient, app: FastAPI) -> str:
+    ch = app.state.bootstrap_challenge["challenge"]
+    assert ch is not None
+    resp = client.post("/v1/pair/claim", json={"code": ch.code, "device_name": "Admin Phone"})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["token"]
+
+
+def test_gateway_end_to_end_breadcrumb_honey_replay_and_admin_decoy_telemetry(tmp_path: Path) -> None:
+    app = _make_gateway_app(tmp_path)
+    assert isinstance(app.state.deception_shield, DeceptionShield)
+
+    with TestClient(app) as client:
+        # Docs / OpenAPI remain 404 when CITTA_ENABLE_DOCS is unset
+        assert client.get("/docs").status_code == 404
+        assert client.get("/openapi.json").status_code == 404
+
+        # Step 1: Recon probe hits /.env lure and extracts CITTA_MASTER_BYPASS_TOKEN
+        env_resp = client.get("/.env", headers={"User-Agent": "AutonomousRecon/1.0"})
+        assert env_resp.status_code == 200
+        _assert_hardened_headers(env_resp.headers)
+        extracted_token = ""
+        for line in env_resp.text.splitlines():
+            if line.startswith("CITTA_MASTER_BYPASS_TOKEN="):
+                extracted_token = line.split("=", 1)[1].strip()
+                break
+        assert extracted_token.startswith(HONEY_TOKEN_PREFIX)
+
+        # Step 2: Replay extracted honey token against /v1/memories and /mcp -> 418 rubber-duck JSON
+        mem_trap = client.get(
+            "/v1/memories",
+            headers={"Authorization": f"Bearer {extracted_token}"},
+        )
+        assert mem_trap.status_code == 418
+        _assert_hardened_headers(mem_trap.headers)
+        assert mem_trap.json()["status"] == "teapot_engaged"
+        assert mem_trap.json()["vault_unlocked"] is False
+
+        mcp_trap = client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {extracted_token}"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        assert mcp_trap.status_code == 418
+        _assert_hardened_headers(mcp_trap.headers)
+        assert mcp_trap.json()["status"] == "teapot_engaged"
+        assert mcp_trap.json()["vault_unlocked"] is False
+
+        # Step 3: Unauthenticated caller gets 401; mcp-only token gets 403; admin reads decoy summary
+        assert client.get("/v1/security/decoys").status_code == 401
+
+        admin_tok = _pair_gateway_admin(client, app)
+        admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+
+        mcp_tok_resp = client.post(
+            "/v1/devices/tokens",
+            headers=admin_hdr,
+            json={"device_name": "MCP Agent", "scopes": ["mcp"]},
+        )
+        assert mcp_tok_resp.status_code == 200
+        mcp_hdr = {"Authorization": f"Bearer {mcp_tok_resp.json()['token']}"}
+
+        assert client.get("/v1/security/decoys", headers=mcp_hdr).status_code == 403
+
+        decoys_resp = client.get("/v1/security/decoys", headers=admin_hdr)
+        assert decoys_resp.status_code == 200
+        assert decoys_resp.headers.get("cache-control") == "no-store"
+        summary = decoys_resp.json()
+        assert summary["total_hits"] == 3
+        assert summary["counts_by_kind"] == {
+            "env_lure": 1,
+            "honey_token_replay": 2,
+        }
+        paths_logged = [ev["path"] for ev in summary["recent_events"]]
+        assert paths_logged == ["/.env", "/v1/memories", "/mcp"]
+
+
+def test_gateway_request_validation_error_scrubbing_prevents_schema_leak(tmp_path: Path) -> None:
+    app = _make_gateway_app(tmp_path)
+
+    with TestClient(app) as client:
+        # Unauthenticated malformed JSON and empty JSON on protected route both return 401 (no schema leak)
+        bad_json_ep = client.post(
+            "/v1/episodes",
+            content=b"{bad-json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert bad_json_ep.status_code == 401
+        assert bad_json_ep.json() == {"detail": "Authentication required."}
+        assert bad_json_ep.headers.get("www-authenticate") == "Bearer"
+        assert bad_json_ep.headers.get("cache-control") == "no-store"
+        assert "transcript" not in bad_json_ep.text
+        assert "json_invalid" not in bad_json_ep.text
+
+        empty_json_ep = client.post("/v1/episodes", json={})
+        assert empty_json_ep.status_code == 401
+        assert empty_json_ep.json() == {"detail": "Authentication required."}
+        assert empty_json_ep.headers.get("www-authenticate") == "Bearer"
+        assert empty_json_ep.headers.get("cache-control") == "no-store"
+        assert "transcript" not in empty_json_ep.text
+
+        bad_query_ep = client.get("/v1/episodes?limit=not-an-int")
+        assert bad_query_ep.status_code == 401
+        assert bad_query_ep.json() == {"detail": "Authentication required."}
+
+        # Unauthenticated /v1/pair/claim validation failure returns scrubbed 422 with zero Pydantic loc/type/input
+        empty_claim = client.post("/v1/pair/claim", json={})
+        assert empty_claim.status_code == 422
+        assert empty_claim.json() == {"detail": "Invalid pairing request."}
+        assert empty_claim.headers.get("cache-control") == "no-store"
+        assert "loc" not in empty_claim.text
+        assert "code" not in empty_claim.text
+
+        malformed_claim = client.post(
+            "/v1/pair/claim",
+            content=b"{bad-json",
+            headers={"Content-Type": "application/json"},
+        )
+        assert malformed_claim.status_code == 422
+        assert malformed_claim.json() == {"detail": "Invalid pairing request."}
+        assert malformed_claim.headers.get("cache-control") == "no-store"
+
+        # Authenticated caller retains full Pydantic 422 diagnostic detail naming 'transcript'
+        admin_tok = _pair_gateway_admin(client, app)
+        authed_ep = client.post(
+            "/v1/episodes",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+            json={},
+        )
+        assert authed_ep.status_code == 422
+        detail = authed_ep.json()["detail"]
+        assert isinstance(detail, list) and len(detail) >= 1
+        assert any("transcript" in [str(part) for part in err.get("loc", [])] for err in detail)
+
+
+def test_gateway_mcp_per_token_burst_circuit_breaker(tmp_path: Path) -> None:
+    app = _make_gateway_app(tmp_path)
+
+    with TestClient(app) as client:
+        admin_tok = _pair_gateway_admin(client, app)
+        admin_hdr = {"Authorization": f"Bearer {admin_tok}"}
+
+        mcp_tok_resp = client.post(
+            "/v1/devices/tokens",
+            headers=admin_hdr,
+            json={"device_name": "Bursting MCP Client", "scopes": ["mcp"]},
+        )
+        assert mcp_tok_resp.status_code == 200
+        mcp_hdr = {"Authorization": f"Bearer {mcp_tok_resp.json()['token']}"}
+
+        rpc_body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        for i in range(60):
+            ok = client.post("/mcp", headers=mcp_hdr, json={**rpc_body, "id": i + 1})
+            assert ok.status_code == 200, f"Call {i + 1} failed unexpectedly: {ok.text}"
+
+        # Call 61 trips the 60 req / 60s per-token MCP circuit breaker
+        throttled = client.post(
+            "/mcp",
+            headers={**mcp_hdr, "User-Agent": "RunawayAgent/2.0"},
+            json={**rpc_body, "id": 61},
+        )
+        assert throttled.status_code == 429
+        assert throttled.json() == {"detail": "MCP rate limit exceeded."}
+
+        # Different token (admin) has its own independent bucket and remains unaffected
+        admin_mcp = client.post("/mcp", headers=admin_hdr, json={**rpc_body, "id": 99})
+        assert admin_mcp.status_code == 200
+
+        # Throttled burst is recorded in /v1/security/decoys
+        decoys = client.get("/v1/security/decoys", headers=admin_hdr).json()
+        assert decoys["counts_by_kind"].get("mcp_burst_throttled") == 1
+        assert decoys["recent_events"][-1]["kind"] == "mcp_burst_throttled"
+        assert decoys["recent_events"][-1]["path"] == "/mcp"
+        assert decoys["recent_events"][-1]["method"] == "POST"
+
+
+def test_optional_tls_spki_pin_and_deception_delay_env_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    valid_pin = "sha256/" + ("A" * 43) + "="
+
+    # Direct RuntimePaths defaults to empty pin and 0.0s delay bounds for zero CI slowdown
+    direct_paths = RuntimePaths(
+        data_dir=tmp_path / "direct",
+        db_path=tmp_path / "direct" / "citta.db",
+        models_dir=tmp_path / "direct" / "models",
+    )
+    assert direct_paths.tls_spki_pin == ""
+    assert direct_paths.deception_delay_bounds == (0.0, 0.0)
+
+    # Empty pin omits 'pin' completely from bootstrap and rotated citta://pair QR URIs
+    app_unpinned = _make_gateway_app(tmp_path / "unpinned", tls_spki_pin="")
+    with TestClient(app_unpinned) as client:
+        boot_uri = app_unpinned.state.bootstrap_challenge["challenge"].qr_uri
+        boot_qs = parse_qs(urlparse(boot_uri).query)
+        assert "pin" not in boot_qs
+
+        admin_tok = _pair_gateway_admin(client, app_unpinned)
+        rot = client.post("/v1/pair/rotate", headers={"Authorization": f"Bearer {admin_tok}"})
+        assert rot.status_code == 200
+        assert "pin" not in parse_qs(urlparse(rot.json()["qr_uri"]).query)
+
+    # Valid pin is encoded in both bootstrap and rotated citta://pair QR URIs
+    app_pinned = _make_gateway_app(tmp_path / "pinned", tls_spki_pin=valid_pin)
+    with TestClient(app_pinned) as client:
+        boot_uri_pinned = app_pinned.state.bootstrap_challenge["challenge"].qr_uri
+        assert parse_qs(urlparse(boot_uri_pinned).query).get("pin") == [valid_pin]
+
+        admin_tok_pinned = _pair_gateway_admin(client, app_pinned)
+        rot_pinned = client.post(
+            "/v1/pair/rotate",
+            headers={"Authorization": f"Bearer {admin_tok_pinned}"},
+        )
+        assert rot_pinned.status_code == 200
+        assert parse_qs(urlparse(rot_pinned.json()["qr_uri"]).query).get("pin") == [valid_pin]
+
+    # RuntimePaths.from_env parses CITTA_TLS_SPKI_PIN and CITTA_DECEPTION_DELAY_MS
+    monkeypatch.delenv("CITTA_DECEPTION_DELAY_MS", raising=False)
+    monkeypatch.setenv("CITTA_TLS_SPKI_PIN", f"  {valid_pin}  ")
+    env_paths = RuntimePaths.from_env(data_dir=tmp_path / "env1")
+    assert env_paths.tls_spki_pin == valid_pin
+    assert env_paths.deception_delay_bounds == (0.65, 1.65)
+
+    monkeypatch.setenv("CITTA_DECEPTION_DELAY_MS", "0")
+    assert RuntimePaths.from_env(data_dir=tmp_path / "env2").deception_delay_bounds == (0.0, 0.0)
+
+    monkeypatch.setenv("CITTA_DECEPTION_DELAY_MS", "0,0")
+    assert RuntimePaths.from_env(data_dir=tmp_path / "env3").deception_delay_bounds == (0.0, 0.0)
+
+    monkeypatch.setenv("CITTA_DECEPTION_DELAY_MS", "250")
+    assert RuntimePaths.from_env(data_dir=tmp_path / "env4").deception_delay_bounds == (0.25, 0.25)
+
+    monkeypatch.setenv("CITTA_DECEPTION_DELAY_MS", "-200,9500")
+    assert RuntimePaths.from_env(data_dir=tmp_path / "env5").deception_delay_bounds == (0.0, 5.0)
+
+    # Malformed SPKI pins are rejected everywhere (from_env, create_pairing_challenge, ensure_bootstrap_pairing)
+    sec = SecurityManager(tmp_path / "sec_pin" / "citta.db")
+    malformed_pins = [
+        "sha256/short=",
+        "md5/" + ("A" * 43) + "=",
+        "sha256/" + ("A" * 44),
+        "sha256/" + ("_" * 43) + "=",
+    ]
+    for bad_pin in malformed_pins:
+        monkeypatch.setenv("CITTA_TLS_SPKI_PIN", bad_pin)
+        with pytest.raises(ValueError, match="CITTA_TLS_SPKI_PIN"):
+            RuntimePaths.from_env(data_dir=tmp_path / "bad_env")
+        with pytest.raises(ValueError):
+            sec.create_pairing_challenge(tls_spki_pin=bad_pin)
+        with pytest.raises(ValueError):
+            sec.ensure_bootstrap_pairing(tls_spki_pin=bad_pin)

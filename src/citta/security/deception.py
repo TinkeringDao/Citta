@@ -191,7 +191,7 @@ class DeceptionShield:
         min_d = max(0.0, float(delay_bounds[0]))
         max_d = max(0.0, float(delay_bounds[1]))
         self._min_delay = min(min_d, max_d)
-        self._max_delay = max_d
+        self._max_delay = max(min_d, max_d)
         self._events: deque[dict[str, Any]] = deque(maxlen=max(0, int(max_events)))
         self._counts_by_kind: dict[str, int] = {}
         self._total_hits = 0

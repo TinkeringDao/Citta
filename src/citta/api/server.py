@@ -31,8 +31,10 @@ from fastapi import (
 from fastapi import (
     Path as ApiPath,
 )
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from citta import __version__
@@ -51,6 +53,8 @@ from citta.models import CATALOG_BY_ID, PRESETS_BY_ID, CatalogModel, ModelManage
 from citta.protocol.packet_assembler import AssembledOpusFrame, OmiPacketAssembler
 from citta.protocol.ring_custody import RING_RECORD_BYTES, unpack_ring_record
 from citta.security import (
+    DeceptionMiddleware,
+    DeceptionShield,
     DevicePrincipal,
     EgressBlockedError,
     PairingClaimError,
@@ -236,8 +240,10 @@ def create_app(
     )
     backend_registry = MemoryBackendRegistry(allow_private_egress=runtime_paths.allow_private_egress)
 
+    deception_shield = DeceptionShield(delay_bounds=runtime_paths.deception_delay_bounds)
     pair_limiter = SlidingWindowRateLimiter(max_requests=5, window_seconds=60.0)
     api_limiter = SlidingWindowRateLimiter(max_requests=180, window_seconds=60.0)
+    mcp_limiter = SlidingWindowRateLimiter(max_requests=60, window_seconds=60.0)
     ws_lock = threading.Lock()
     active_ws_count = {"count": 0}
     local_llm_url = os.getenv("CITTA_LOCAL_LLM_URL", "").strip()
@@ -293,6 +299,7 @@ def create_app(
         challenge = security.ensure_bootstrap_pairing(
             lan_url=runtime_paths.lan_url,
             tailscale_url=runtime_paths.tailscale_url,
+            tls_spki_pin=runtime_paths.tls_spki_pin,
         )
         bootstrap_challenge_holder["challenge"] = challenge
         if challenge is not None:
@@ -358,9 +365,11 @@ def create_app(
                 allow_methods=["GET", "POST", "PATCH", "DELETE"],
                 allow_headers=["Authorization", "Content-Type", "X-Citta-Confirm"],
             )
+    app.add_middleware(DeceptionMiddleware, shield=deception_shield)
 
     # Expose handles for programmatic/test inspection without breaking encapsulation
     app.state.security = security
+    app.state.deception_shield = deception_shield
     app.state.settings_store = settings_store
     app.state.store = store
     app.state.model_manager = model_manager
@@ -398,6 +407,7 @@ def create_app(
                 detail="Authentication required.",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        request.state.principal = principal
         return principal
 
     def require_scope(scope: str):
@@ -407,6 +417,45 @@ def create_app(
             return principal
 
         return _dep
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        principal: DevicePrincipal | None = getattr(request.state, "principal", None)
+        if principal is None:
+            raw_token = _extract_bearer(request.headers.get("authorization"))
+            if raw_token is not None:
+                if not api_limiter.allow(_client_ip(request)):
+                    return JSONResponse(
+                        status_code=429,
+                        content={"detail": "Rate limit exceeded."},
+                        headers={"Cache-Control": "no-store"},
+                    )
+                principal = security.verify_bearer_token(raw_token)
+        if principal is not None:
+            return JSONResponse(
+                status_code=422,
+                content={"detail": jsonable_encoder(exc.errors())},
+            )
+        if request.url.path not in ("/healthz", "/v1/pair/claim"):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Authentication required."},
+                headers={"WWW-Authenticate": "Bearer", "Cache-Control": "no-store"},
+            )
+        if request.url.path == "/v1/pair/claim":
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "Invalid pairing request."},
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(
+            status_code=422,
+            content={"detail": "Invalid request."},
+            headers={"Cache-Control": "no-store"},
+        )
 
     # ------------------------------------------------------------------
     # Public Minimal Health + Rate-Limited One-Time Pairing
@@ -447,6 +496,7 @@ def create_app(
         ch = security.create_pairing_challenge(
             lan_url=runtime_paths.lan_url,
             tailscale_url=runtime_paths.tailscale_url,
+            tls_spki_pin=runtime_paths.tls_spki_pin,
             scopes=frozenset({"device"}),
         )
         return {
@@ -455,6 +505,10 @@ def create_app(
             "qr_uri": ch.qr_uri,
             "expires_at": ch.expires_at,
         }
+
+    @app.get("/v1/security/decoys")
+    def list_security_decoys(_principal: DevicePrincipal = Depends(require_scope("admin"))):
+        return deception_shield.summary()
 
     @app.get("/v1/devices")
     def list_devices(_principal: DevicePrincipal = Depends(require_scope("admin"))):
@@ -1394,6 +1448,15 @@ def create_app(
         request: Request,
         _principal: DevicePrincipal = Depends(require_scope("mcp")),
     ):
+        if not mcp_limiter.allow(f"mcp:{_principal.token_id}"):
+            deception_shield.record_event(
+                "mcp_burst_throttled",
+                _client_ip(request),
+                "POST",
+                "/mcp",
+                request.headers.get("user-agent", ""),
+            )
+            raise HTTPException(status_code=429, detail="MCP rate limit exceeded.")
         try:
             body = await request.json()
         except Exception as exc:
