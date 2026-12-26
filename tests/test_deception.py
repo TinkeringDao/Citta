@@ -692,3 +692,27 @@ def test_optional_tls_spki_pin_and_deception_delay_env_config(
             sec.create_pairing_challenge(tls_spki_pin=bad_pin)
         with pytest.raises(ValueError, match=expected_msg):
             sec.ensure_bootstrap_pairing(tls_spki_pin=bad_pin)
+
+
+def test_websocket_honey_token_probe_is_rejected_and_logged_in_decoy_telemetry(tmp_path: Path) -> None:
+    app = _make_gateway_app(tmp_path / "ws_honey")
+    with TestClient(app) as client:
+        admin_tok = _pair_gateway_admin(client, app)
+
+        with pytest.raises(Exception):
+            with client.websocket_connect(
+                "/v1/audio/stream",
+                headers={"Authorization": f"Bearer {EXAMPLE_HONEY_TOKEN}"},
+            ) as ws:
+                ws.receive_text()
+
+        decoys = client.get(
+            "/v1/security/decoys",
+            headers={"Authorization": f"Bearer {admin_tok}"},
+        )
+        assert decoys.status_code == 200
+        summary = decoys.json()
+        assert summary["counts_by_kind"].get("honey_token_replay") == 1
+        assert summary["recent_events"][-1]["method"] == "WS"
+        assert summary["recent_events"][-1]["path"] == "/v1/audio/stream"
+

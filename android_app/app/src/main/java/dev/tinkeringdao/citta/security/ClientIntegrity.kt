@@ -12,7 +12,8 @@ data class IntegrityReport(
  *
  * Pure Kotlin: zero native libraries, zero Play Services dependencies, and zero root/su,
  * bootloader, custom-ROM, or emulator heuristics so GrapheneOS, LineageOS, and emulators
- * operate without false positives.
+ * operate without false positives. Streams `/proc/self/maps` and `/proc/self/status`
+ * line-by-line to avoid heap churn on background BLE relay polls.
  */
 object ClientIntegrity {
     private val INSTRUMENTATION_TOKENS = listOf(
@@ -24,36 +25,43 @@ object ClientIntegrity {
 
     fun inspect(
         isDebugBuild: Boolean,
-        mapsProvider: () -> String = ::defaultMaps,
-        statusProvider: () -> String = ::defaultStatus,
+        mapsProvider: (() -> String)? = null,
+        statusProvider: (() -> String)? = null,
     ): IntegrityReport {
         if (isDebugBuild) {
             return IntegrityReport(false)
         }
-        val maps = mapsProvider()
-        val hasInstrumentationLib = maps.lineSequence().any { line ->
-            INSTRUMENTATION_TOKENS.any { token -> line.contains(token, ignoreCase = true) }
+        val hasInstrumentationLib = if (mapsProvider != null) {
+            mapsProvider().lineSequence().any(::lineHasInstrumentationToken)
+        } else {
+            runCatching {
+                File("/proc/self/maps").useLines { lines -> lines.any(::lineHasInstrumentationToken) }
+            }.getOrDefault(false)
         }
         if (hasInstrumentationLib) {
             return IntegrityReport(true, "active_instrumentation_library")
         }
-        val status = statusProvider()
-        val tracerPid = status.lineSequence()
-            .map { it.trimStart() }
-            .firstOrNull { it.startsWith("TracerPid:") }
-            ?.removePrefix("TracerPid:")
-            ?.trim()
-            ?.toIntOrNull()
-            ?: 0
+        val tracerPid = if (statusProvider != null) {
+            extractTracerPid(statusProvider().lineSequence())
+        } else {
+            runCatching {
+                File("/proc/self/status").useLines { lines -> extractTracerPid(lines) }
+            }.getOrDefault(0)
+        }
         if (tracerPid > 0) {
             return IntegrityReport(true, "active_ptrace_debugger")
         }
         return IntegrityReport(false)
     }
 
-    private fun defaultMaps(): String =
-        runCatching { File("/proc/self/maps").readText() }.getOrDefault("")
+    private fun lineHasInstrumentationToken(line: String): Boolean =
+        INSTRUMENTATION_TOKENS.any { token -> line.contains(token, ignoreCase = true) }
 
-    private fun defaultStatus(): String =
-        runCatching { File("/proc/self/status").readText() }.getOrDefault("")
+    private fun extractTracerPid(lines: Sequence<String>): Int =
+        lines.map { it.trimStart() }
+            .firstOrNull { it.startsWith("TracerPid:") }
+            ?.removePrefix("TracerPid:")
+            ?.trim()
+            ?.toIntOrNull()
+            ?: 0
 }

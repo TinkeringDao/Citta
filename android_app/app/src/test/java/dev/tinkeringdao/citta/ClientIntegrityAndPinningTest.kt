@@ -136,6 +136,31 @@ class ClientIntegrityAndPinningTest {
     }
 
     @Test
+    fun securePrefsSkipsIntegrityProcInspectionWhenUnpairedWithoutStoredCiphertext() {
+        val backing = mutableMapOf<String, Any?>()
+        var integrityInspections = 0
+        val prefs = SecurePrefs(
+            prefs = inMemorySharedPreferences(backing),
+            integrityCheck = {
+                integrityInspections++
+                false
+            },
+            decryptStoredToken = { ct, iv -> "token:$ct:$iv" },
+        )
+
+        // Unpaired / Offline Explorer mode: zero /proc/self/maps inspection calls
+        assertNull(prefs.readDeviceToken())
+        assertEquals(0, integrityInspections)
+
+        // Once paired ciphertext exists, integrityCheck runs on read
+        backing["token_ct"] = "ct_b64"
+        backing["token_iv"] = "iv_b64"
+        assertEquals("token:ct_b64:iv_b64", prefs.readDeviceToken())
+        assertEquals(1, integrityInspections)
+    }
+
+
+    @Test
     fun securePrefsSavesValidSpkiPinRejectsInvalidAndClearsOnSessionReset() {
         val backing = mutableMapOf<String, Any?>(
             "token_ct" to "ct_blob",

@@ -1240,6 +1240,14 @@ def create_app(
                     break
         principal = security.verify_bearer_token(token)
         if principal is None:
+            if deception_shield.is_honey_token(token):
+                deception_shield.record_event(
+                    "honey_token_replay",
+                    ws.client.host if ws.client else "unknown",
+                    "WS",
+                    "/v1/audio/stream",
+                    ws.headers.get("user-agent", ""),
+                )
             await ws.close(code=4401, reason="Unauthorized")
             return
 

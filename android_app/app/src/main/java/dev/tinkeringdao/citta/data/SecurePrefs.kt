@@ -27,7 +27,7 @@ class SecurePrefs internal constructor(
         context: Context,
         integrityCheck: () -> Boolean = { ClientIntegrity.inspect(BuildConfig.DEBUG).instrumentationDetected },
     ) : this(
-        prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
         integrityCheck = integrityCheck,
         decryptStoredToken = null,
     )
@@ -47,9 +47,9 @@ class SecurePrefs internal constructor(
     }
 
     fun readDeviceToken(): String? {
+        val ctB64 = prefs.getString(KEY_TOKEN_CT, null)?.takeIf { it.isNotBlank() } ?: return null
+        val ivB64 = prefs.getString(KEY_TOKEN_IV, null)?.takeIf { it.isNotBlank() } ?: return null
         if (integrityCheck()) return null
-        val ctB64 = prefs.getString(KEY_TOKEN_CT, null) ?: return null
-        val ivB64 = prefs.getString(KEY_TOKEN_IV, null) ?: return null
         decryptStoredToken?.let { return it(ctB64, ivB64) }
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
