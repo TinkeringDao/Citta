@@ -1,5 +1,4 @@
--keep class com.arm.aichat.* { *; }
--keep class com.arm.aichat.gguf.* { *; }
+-keep class com.arm.aichat.** { *; }
 
 -keepclasseswithmembernames class * {
     native <methods>;

@@ -120,6 +120,28 @@ class SecurePrefs internal constructor(
 
     fun ownerName(): String = prefs.getString(KEY_OWNER_NAME, "Owner") ?: "Owner"
 
+    fun saveSelectedStandaloneAsrId(modelId: String) {
+        prefs.edit().putString(KEY_STANDALONE_ASR_ID, modelId.trim()).apply()
+    }
+
+    fun selectedStandaloneAsrId(): String =
+        prefs.getString(KEY_STANDALONE_ASR_ID, DEFAULT_STANDALONE_ASR_ID)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_STANDALONE_ASR_ID
+
+    fun saveSelectedStandaloneLlmId(modelId: String) {
+        prefs.edit().putString(KEY_STANDALONE_LLM_ID, modelId.trim()).apply()
+    }
+
+    fun selectedStandaloneLlmId(): String =
+        prefs.getString(KEY_STANDALONE_LLM_ID, DEFAULT_STANDALONE_LLM_ID)
+            ?.takeIf { it.isNotBlank() } ?: DEFAULT_STANDALONE_LLM_ID
+
+    fun setAllowLlmOnBattery(allowed: Boolean) {
+        prefs.edit().putBoolean(KEY_ALLOW_LLM_ON_BATTERY, allowed).apply()
+    }
+
+    fun allowLlmOnBattery(): Boolean = prefs.getBoolean(KEY_ALLOW_LLM_ON_BATTERY, false)
+
     fun setAutoCheckUpdates(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
     }
@@ -182,6 +204,11 @@ class SecurePrefs internal constructor(
         private const val KEY_BLE_RELAY_ENABLED = "ble_relay_enabled"
         private const val KEY_STANDALONE_MODE = "standalone_mode"
         private const val KEY_OWNER_NAME = "owner_name"
+        private const val KEY_STANDALONE_ASR_ID = "standalone_asr_id"
+        private const val KEY_STANDALONE_LLM_ID = "standalone_llm_id"
+        private const val KEY_ALLOW_LLM_ON_BATTERY = "allow_llm_on_battery"
+        private const val DEFAULT_STANDALONE_ASR_ID = "parakeet-tdt-0.6b-v3-int8"
+        private const val DEFAULT_STANDALONE_LLM_ID = "gemma-3-1b-q4"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms"
         private const val KEY_DISMISSED_UPDATE_VERSION = "dismissed_update_version"

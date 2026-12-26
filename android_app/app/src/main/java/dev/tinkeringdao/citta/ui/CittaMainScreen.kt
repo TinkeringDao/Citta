@@ -167,6 +167,51 @@ private fun MindTab(
 ) {
     val palette = LocalCittaPalette.current
     var query by remember { mutableStateOf(state.askQuery) }
+    var quickNote by remember { mutableStateOf("") }
+
+    if (state.isStandaloneMode) {
+        CittaSection(
+            title = "Quick capture (on-device)",
+            trailing = {
+                val badge = when {
+                    state.standaloneAsrReady && state.standaloneLlmReady -> "ASR + LLM ready"
+                    state.standaloneAsrReady -> "ASR ready"
+                    state.nativeStandaloneAvailable -> "Models not installed"
+                    else -> "Local SQLite"
+                }
+                Text(
+                    text = badge,
+                    color = if (state.standaloneAsrReady) palette.success else palette.inkMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            },
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                CittaFlatInput(
+                    label = "Note or spoken transcript",
+                    value = quickNote,
+                    onValueChange = { quickNote = it },
+                    placeholder = "Hey Citta, remind me to call the clinic tomorrow...",
+                )
+                CittaPrimaryButton(
+                    text = "Save note & extract tasks",
+                    onClick = {
+                        val trimmed = quickNote.trim()
+                        if (trimmed.isNotEmpty()) {
+                            vm.addStandaloneNote(trimmed)
+                            quickNote = ""
+                        }
+                    },
+                    enabled = quickNote.isNotBlank() && !state.isBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+    }
 
     CittaSection(
         title = "Omi pendant",
@@ -435,6 +480,14 @@ private fun TasksTab(state: CittaUiState, vm: CittaViewModel) {
                             )
                         }
                     }
+                    Text(
+                        text = "Dismiss",
+                        color = palette.inkMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .clickable { vm.dismissTodo(td) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
                 }
             }
         }
@@ -605,6 +658,70 @@ fun DirectModelPickerSections(
 private fun ModelsAndMemoryTab(state: CittaUiState, vm: CittaViewModel) {
     val palette = LocalCittaPalette.current
 
+    if (state.isStandaloneMode) {
+        if (!state.nativeStandaloneAvailable) {
+            CittaInlineBanner(
+                "You are running the lightweight Companion APK. Install citta-v1.5.0-standalone-arm64.apk from GitHub Releases for native sherpa-onnx speech recognition and llama.cpp LLM inference on your phone.",
+            )
+        }
+
+        val asrModels = state.standaloneModels.filter { it.stage == "asr" }
+        val llmModels = state.standaloneModels.filter { it.stage == "llm" }
+
+        CittaSection(
+            title = "On-device speech (sherpa-onnx)",
+            trailing = {
+                Text(
+                    text = if (state.standaloneAsrReady) "Ready" else "Not installed",
+                    color = if (state.standaloneAsrReady) palette.success else palette.inkMuted,
+                    fontSize = 12.sp,
+                )
+            },
+        ) {
+            asrModels.forEachIndexed { idx, m ->
+                if (idx > 0) CittaHairline()
+                StandaloneModelRow(model = m, vm = vm)
+            }
+        }
+
+        CittaSection(
+            title = "On-device LLM (llama.cpp)",
+            trailing = {
+                Text(
+                    text = if (state.standaloneLlmReady) "Ready" else "Optional",
+                    color = if (state.standaloneLlmReady) palette.success else palette.inkMuted,
+                    fontSize = 12.sp,
+                )
+            },
+        ) {
+            llmModels.forEachIndexed { idx, m ->
+                if (idx > 0) CittaHairline()
+                StandaloneModelRow(model = m, vm = vm)
+            }
+            CittaHairline()
+            CittaToggleRow(
+                title = "Allow local LLM on battery",
+                subtitle = "When off, local LLM refinement runs while charging; deterministic extraction always runs immediately",
+                checked = state.allowLlmOnBattery,
+                onCheckedChange = { vm.toggleAllowLlmOnBattery(it) },
+            )
+        }
+
+        CittaSection(
+            title = "On-device memory store",
+            trailing = { Text("SQLite WAL + FTS5", color = palette.success, fontSize = 12.sp) },
+        ) {
+            Text(
+                text = "100% offline SQLite WAL database with FTS5 German umlaut folding, claim verification, prompt-injection quarantine, and PDF/Markdown/Text episode export. Zero server required.",
+                color = palette.inkSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(14.dp),
+            )
+        }
+        return
+    }
+
     DirectModelPickerSections(state = state, vm = vm, showInstallButtons = true)
 
     CittaSection(
@@ -649,12 +766,122 @@ private fun ModelsAndMemoryTab(state: CittaUiState, vm: CittaViewModel) {
 }
 
 @Composable
+private fun StandaloneModelRow(
+    model: StandaloneModelUiItem,
+    vm: CittaViewModel,
+) {
+    val palette = LocalCittaPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(if (model.selected && model.installed) palette.surfaceSubtle else palette.surface)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                Text(model.displayName, color = palette.inkPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(2.dp))
+                Text("${model.description} · ~${model.totalSizeMb} MB", color = palette.inkMuted, fontSize = 12.sp)
+            }
+            if (model.installed && model.selected) {
+                Text("Active", color = palette.success, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            when {
+                model.downloading -> {
+                    CittaSecondaryButton(
+                        text = "Downloading ${model.progressPct}%...",
+                        onClick = {},
+                        enabled = false,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                !model.installed -> {
+                    CittaPrimaryButton(
+                        text = "Download (${model.totalSizeMb} MB)",
+                        onClick = { vm.downloadStandaloneModel(model.id) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                else -> {
+                    if (!model.selected) {
+                        CittaPrimaryButton(
+                            text = "Use",
+                            onClick = { vm.selectStandaloneModel(model.id) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    CittaSecondaryButton(
+                        text = "Delete",
+                        onClick = { vm.deleteStandaloneModel(model.id) },
+                        destructive = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun NodeSettingsTab(state: CittaUiState, vm: CittaViewModel) {
     val palette = LocalCittaPalette.current
+    var ownerDraft by remember(state.ownerName) { mutableStateOf(state.ownerName) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Appearance", color = palette.inkSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         ThemePickerList(selectedId = state.themeId, onSelect = { vm.selectTheme(it) })
+    }
+
+    CittaSection(title = "Operating mode") {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CittaSegmentedControl(
+                options = listOf("standalone", "companion"),
+                selected = if (state.isStandaloneMode) "standalone" else "companion",
+                labelOf = { if (it == "standalone") "Standalone On-Device" else "Paired Citta Node" },
+                onSelect = { vm.switchOperatingMode(it == "standalone") },
+            )
+            Text(
+                text = if (state.isStandaloneMode) {
+                    "Everything stays on your phone (SQLite FTS5 + on-device sherpa-onnx & llama.cpp). Works in airplane mode."
+                } else {
+                    "Connects over LAN or Tailscale HTTPS to your self-hosted Docker Citta Node."
+                },
+                color = palette.inkMuted,
+                fontSize = 12.sp,
+                lineHeight = 18.sp,
+            )
+        }
+        if (state.isStandaloneMode) {
+            CittaHairline()
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CittaFlatInput(
+                    label = "Owner name (for task attribution)",
+                    value = ownerDraft,
+                    onValueChange = { ownerDraft = it },
+                    placeholder = "Owner",
+                )
+                CittaSecondaryButton(
+                    text = "Save owner name",
+                    onClick = { vm.saveStandaloneOwnerName(ownerDraft) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
     }
 
     CittaSection(title = "Connection") {
