@@ -31,7 +31,7 @@ import java.time.Instant
 import java.util.Base64
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [35])
 class StandaloneEndToEndTest {
     private lateinit var localStore: LocalMemoryStore
     private lateinit var spoolStore: CustodySpoolStore
