@@ -123,7 +123,9 @@ class OmiRelayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var prefs: SecurePrefs
     private lateinit var spoolStore: CustodySpoolStore
-    private val repo = CittaRepository()
+    private val repo = CittaRepository(
+        tlsPinProvider = { if (::prefs.isInitialized) prefs.tlsSpkiPin() else "" },
+    )
 
     private var supervisorJob: Job? = null
     private var gatt: BluetoothGatt? = null

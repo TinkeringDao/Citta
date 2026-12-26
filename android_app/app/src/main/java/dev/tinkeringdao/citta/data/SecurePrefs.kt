@@ -1,9 +1,12 @@
 package dev.tinkeringdao.citta.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import dev.tinkeringdao.citta.BuildConfig
+import dev.tinkeringdao.citta.security.ClientIntegrity
 import dev.tinkeringdao.citta.theme.CittaThemeId
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -15,8 +18,19 @@ import javax.crypto.spec.GCMParameterSpec
  * Hardware-backed Android Keystore AES-256-GCM secret storage for the paired
  * Bearer Device Token alongside non-sensitive endpoint and theme preferences.
  */
-class SecurePrefs(context: Context) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class SecurePrefs internal constructor(
+    private val prefs: SharedPreferences,
+    private val integrityCheck: () -> Boolean,
+    private val decryptStoredToken: ((ctB64: String, ivB64: String) -> String?)? = null,
+) {
+    constructor(
+        context: Context,
+        integrityCheck: () -> Boolean = { ClientIntegrity.inspect(BuildConfig.DEBUG).instrumentationDetected },
+    ) : this(
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        integrityCheck = integrityCheck,
+        decryptStoredToken = null,
+    )
 
     fun saveDeviceToken(token: String) {
         if (token.isBlank()) {
@@ -33,8 +47,10 @@ class SecurePrefs(context: Context) {
     }
 
     fun readDeviceToken(): String? {
-        val ctB64 = prefs.getString(KEY_TOKEN_CT, null) ?: return null
-        val ivB64 = prefs.getString(KEY_TOKEN_IV, null) ?: return null
+        val ctB64 = prefs.getString(KEY_TOKEN_CT, null)?.takeIf { it.isNotBlank() } ?: return null
+        val ivB64 = prefs.getString(KEY_TOKEN_IV, null)?.takeIf { it.isNotBlank() } ?: return null
+        if (integrityCheck()) return null
+        decryptStoredToken?.let { return it(ctB64, ivB64) }
         return try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val iv = Base64.decode(ivB64, Base64.NO_WRAP)
@@ -44,6 +60,19 @@ class SecurePrefs(context: Context) {
             null
         }
     }
+
+    fun isInstrumentationPaused(): Boolean = integrityCheck()
+
+    fun saveTlsSpkiPin(pin: String) {
+        val trimmed = pin.trim()
+        if (CittaEndpointPolicy.isValidSpkiPin(trimmed)) {
+            prefs.edit().putString(KEY_TLS_SPKI_PIN, trimmed).apply()
+        } else {
+            prefs.edit().remove(KEY_TLS_SPKI_PIN).apply()
+        }
+    }
+
+    fun tlsSpkiPin(): String = prefs.getString(KEY_TLS_SPKI_PIN, "") ?: ""
 
     fun saveEndpoints(lanUrl: String, tailscaleUrl: String) {
         prefs.edit()
@@ -101,6 +130,7 @@ class SecurePrefs(context: Context) {
         prefs.edit()
             .remove(KEY_TOKEN_CT)
             .remove(KEY_TOKEN_IV)
+            .remove(KEY_TLS_SPKI_PIN)
             .putBoolean(KEY_ONBOARDED, false)
             .putBoolean(KEY_BLE_RELAY_ENABLED, false)
             .apply()
@@ -131,6 +161,7 @@ class SecurePrefs(context: Context) {
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val KEY_TOKEN_CT = "token_ct"
         private const val KEY_TOKEN_IV = "token_iv"
+        private const val KEY_TLS_SPKI_PIN = "tls_spki_pin"
         private const val KEY_LAN_URL = "lan_url"
         private const val KEY_TS_URL = "tailscale_url"
         private const val KEY_THEME = "theme_id"

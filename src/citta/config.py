@@ -8,6 +8,7 @@ configuration) are managed directly from the Citta app and redacted on read.
 from __future__ import annotations
 
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -15,9 +16,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from citta.security import validate_egress_url
+from citta.security import validate_egress_url, validate_tls_spki_pin
 
 SECRET_KEYS = frozenset(
     {
@@ -47,6 +48,25 @@ def redact_secret(value: str | None) -> dict[str, Any]:
     return {"configured": True, "hint": f"{clean[:3]}...{clean[-4:]}"}
 
 
+def _parse_deception_delay_ms(raw: str | None) -> tuple[float, float]:
+    clean = (raw if raw is not None else "650,1650").strip() or "650,1650"
+    if clean in {"0", "0,0"}:
+        return (0.0, 0.0)
+    parts = [p.strip() for p in clean.split(",")]
+    if len(parts) == 1:
+        min_ms = max_ms = float(parts[0])
+    elif len(parts) == 2:
+        min_ms = float(parts[0])
+        max_ms = float(parts[1])
+    else:
+        raise ValueError("CITTA_DECEPTION_DELAY_MS must be '<ms>' or '<min_ms>,<max_ms>'")
+    if math.isnan(min_ms) or math.isnan(max_ms):
+        raise ValueError("CITTA_DECEPTION_DELAY_MS must not be NaN")
+    low_s = min(5.0, max(0.0, min_ms / 1000.0))
+    high_s = min(5.0, max(0.0, max_ms / 1000.0))
+    return (min(low_s, high_s), max(low_s, high_s))
+
+
 class RuntimePaths(BaseModel):
     data_dir: Path
     db_path: Path
@@ -58,12 +78,20 @@ class RuntimePaths(BaseModel):
     tailscale_url: str = ""
     llm_supervisor_url: str = ""
     llm_supervisor_secret: str = ""
+    tls_spki_pin: str = ""
+    deception_delay_bounds: tuple[float, float] = (0.0, 0.0)
+
+    @field_validator("tls_spki_pin")
+    @classmethod
+    def _validate_tls_spki_pin(cls, value: str) -> str:
+        return validate_tls_spki_pin(value)
 
     @classmethod
     def from_env(cls, data_dir: Path | str | None = None) -> RuntimePaths:
         base = Path(data_dir or os.getenv("CITTA_DATA_DIR", "./data")).resolve()
         models = Path(os.getenv("CITTA_MODELS_DIR", str(base / "models"))).resolve()
         db = Path(os.getenv("CITTA_DB_PATH", str(base / "citta.db"))).resolve()
+        delay_bounds = _parse_deception_delay_ms(os.getenv("CITTA_DECEPTION_DELAY_MS", "650,1650"))
         return cls(
             data_dir=base,
             db_path=db,
@@ -75,6 +103,8 @@ class RuntimePaths(BaseModel):
             tailscale_url=os.getenv("CITTA_TAILSCALE_URL", "").strip(),
             llm_supervisor_url=os.getenv("CITTA_LLM_SUPERVISOR_URL", "").strip(),
             llm_supervisor_secret=os.getenv("CITTA_LLM_SUPERVISOR_SECRET", "").strip(),
+            tls_spki_pin=os.getenv("CITTA_TLS_SPKI_PIN", ""),
+            deception_delay_bounds=delay_bounds,
         )
 
 

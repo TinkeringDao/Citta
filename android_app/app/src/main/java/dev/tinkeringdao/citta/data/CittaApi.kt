@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.CertificatePinner
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,6 +25,7 @@ data class PairingPayload(
     val code: String,
     val lanUrl: String,
     val tailscaleUrl: String,
+    val tlsSpkiPin: String = "",
 )
 
 /**
@@ -33,6 +35,11 @@ data class PairingPayload(
  *   loopback, and .local / .lan hostnames.
  */
 object CittaEndpointPolicy {
+    private val spkiPinRegex = Regex("""^sha256/[A-Za-z0-9+/]{43}=$""")
+
+    fun isValidSpkiPin(pin: String): Boolean =
+        spkiPinRegex.matches(pin.trim())
+
     fun isAllowedUrl(rawUrl: String): Boolean {
         val clean = rawUrl.trim()
         if (clean.isEmpty()) return false
@@ -102,16 +109,22 @@ object CittaEndpointPolicy {
         val query = uri.rawQuery ?: return null
         val map = query.split("&").mapNotNull { part ->
             val idx = part.indexOf('=')
-            if (idx <= 0) null
-            else URLDecoder.decode(part.substring(0, idx), "UTF-8") to
-                URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+            if (idx <= 0) {
+                null
+            } else {
+                val key = URLDecoder.decode(part.substring(0, idx), "UTF-8")
+                val rawVal = if (key == "pin") part.substring(idx + 1).replace("+", "%2B") else part.substring(idx + 1)
+                key to URLDecoder.decode(rawVal, "UTF-8")
+            }
         }.toMap()
         val code = map["code"]?.trim().orEmpty()
         if (code.length < 10) return null
+        val rawPin = map["pin"]?.trim().orEmpty()
         return PairingPayload(
             code = code,
             lanUrl = map["lan"]?.trim().orEmpty(),
             tailscaleUrl = map["ts"]?.trim().orEmpty(),
+            tlsSpkiPin = if (isValidSpkiPin(rawPin)) rawPin else "",
         )
     }
 }
@@ -191,6 +204,7 @@ data class PairClaimResponse(
 
 class CittaRepository(
     private val json: Json = Json { ignoreUnknownKeys = true; coerceInputValues = true },
+    private val tlsPinProvider: () -> String = { "" },
 ) {
     private val client = OkHttpClient.Builder()
         .dns(TailscaleMagicDns)
@@ -219,6 +233,28 @@ class CittaRepository(
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
+    internal fun clientForBase(
+        baseClient: OkHttpClient,
+        baseUrl: String,
+        pinOverride: String? = null,
+    ): OkHttpClient {
+        val activePin = (pinOverride ?: tlsPinProvider()).trim()
+        if (!CittaEndpointPolicy.isValidSpkiPin(activePin) || !baseUrl.startsWith("https://", ignoreCase = true)) {
+            return baseClient
+        }
+        val host = runCatching { URI(baseUrl).host?.lowercase()?.trimEnd('.') }.getOrNull()
+        if (host.isNullOrBlank()) {
+            return baseClient
+        }
+        return baseClient.newBuilder()
+            .certificatePinner(
+                CertificatePinner.Builder()
+                    .add(host, activePin)
+                    .build(),
+            )
+            .build()
+    }
+
     private fun candidateBases(lanUrl: String, tailscaleUrl: String): List<String> =
         listOf(lanUrl.trim().trimEnd('/'), tailscaleUrl.trim().trimEnd('/'))
             .filter { it.isNotEmpty() && CittaEndpointPolicy.isAllowedUrl(it) }
@@ -232,6 +268,7 @@ class CittaRepository(
         method: String = "GET",
         bodyJson: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
+        pinOverride: String? = null,
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val bases = candidateBases(lanUrl, tailscaleUrl)
         if (bases.isEmpty()) {
@@ -251,7 +288,7 @@ class CittaRepository(
                 else -> builder.get()
             }
             try {
-                client.newCall(builder.build()).execute().use { resp ->
+                clientForBase(client, base, pinOverride).newCall(builder.build()).execute().use { resp ->
                     val respText = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         throw IOException("HTTP ${resp.code}: ${respText.take(240)}")
@@ -270,6 +307,7 @@ class CittaRepository(
         tailscaleUrl: String,
         code: String,
         deviceName: String,
+        tlsSpkiPin: String = "",
     ): Pair<String, PairClaimResponse> {
         val payload = buildJsonObject {
             put("code", code)
@@ -282,6 +320,7 @@ class CittaRepository(
             token = null,
             method = "POST",
             bodyJson = payload,
+            pinOverride = tlsSpkiPin,
         )
         return activeBase to json.decodeFromString(PairClaimResponse.serializer(), raw)
     }
@@ -357,7 +396,7 @@ class CittaRepository(
                     .header("Authorization", "Bearer $token")
                     .get()
                     .build()
-                client.newCall(req).execute().use { resp ->
+                clientForBase(client, base).newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         throw IOException("HTTP ${resp.code}: ${resp.body?.string()?.take(200).orEmpty()}")
                     }
@@ -391,7 +430,7 @@ class CittaRepository(
         for (base in bases) {
             val ok = runCatching {
                 val req = Request.Builder().url("$base/healthz").get().build()
-                probeClient.newCall(req).execute().use { it.isSuccessful }
+                clientForBase(probeClient, base).newCall(req).execute().use { it.isSuccessful }
             }.getOrDefault(false)
             if (ok) {
                 val label = if (CittaEndpointPolicy.isTailscaleUrl(base)) "Tailscale" else "LAN"
@@ -435,7 +474,7 @@ class CittaRepository(
                 .post(body.toRequestBody(jsonMedia))
                 .build()
             val delivered = runCatching {
-                streamClient.newCall(req).execute().use { it.isSuccessful }
+                clientForBase(streamClient, base).newCall(req).execute().use { it.isSuccessful }
             }.getOrDefault(false)
             if (delivered) return@withContext base
         }
@@ -479,6 +518,6 @@ class CittaRepository(
             .url(wsUrl)
             .header("Authorization", "Bearer $token")
             .build()
-        return base to streamClient.newWebSocket(req, listener)
+        return base to clientForBase(streamClient, base).newWebSocket(req, listener)
     }
 }
