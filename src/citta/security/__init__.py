@@ -8,6 +8,13 @@ from citta.security.auth import (
     PairingClaimError,
     SecurityManager,
 )
+from citta.security.deception import (
+    EXAMPLE_HONEY_TOKEN,
+    HONEY_TOKEN_PREFIX,
+    DeceptionMiddleware,
+    DeceptionShield,
+    DecoyReply,
+)
 from citta.security.guard import (
     EgressBlockedError,
     SecurityHeadersMiddleware,
@@ -20,8 +27,13 @@ from citta.security.guard import (
 )
 
 __all__ = [
+    "DeceptionMiddleware",
+    "DeceptionShield",
+    "DecoyReply",
     "DevicePrincipal",
+    "EXAMPLE_HONEY_TOKEN",
     "EgressBlockedError",
+    "HONEY_TOKEN_PREFIX",
     "PairingChallenge",
     "PairingClaimError",
     "SecurityHeadersMiddleware",
