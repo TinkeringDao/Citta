@@ -14,8 +14,8 @@ android {
         applicationId = "dev.tinkeringdao.citta"
         minSdk = 31
         targetSdk = 35
-        versionCode = 8
-        versionName = "1.4.1"
+        versionCode = 9
+        versionName = "1.5.0"
     }
 
     flavorDimensions += "mode"
@@ -86,6 +86,15 @@ android {
             excludes += setOf("**/libsherpa-onnx-c-api.so", "**/libsherpa-onnx-cxx-api.so")
         }
     }
+
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            val depsDir = layout.buildDirectory.dir("robolectric-deps").get().asFile
+            it.systemProperty("robolectric.offline", "true")
+            it.systemProperty("robolectric.dependency.dir", depsDir.absolutePath)
+        }
+    }
 }
 
 dependencies {
@@ -114,4 +123,23 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+}
+
+val robolectricSdk by configurations.creating {
+    isTransitive = false
+}
+
+dependencies {
+    robolectricSdk("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
+}
+
+val syncRobolectricSdk = tasks.register<Sync>("syncRobolectricSdk") {
+    from(robolectricSdk)
+    into(layout.buildDirectory.dir("robolectric-deps"))
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(syncRobolectricSdk)
 }

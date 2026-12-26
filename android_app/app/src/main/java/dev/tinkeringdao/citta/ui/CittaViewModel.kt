@@ -25,6 +25,9 @@ import dev.tinkeringdao.citta.data.MemoryItemDto
 import dev.tinkeringdao.citta.data.SecurePrefs
 import dev.tinkeringdao.citta.data.TodoItemDto
 import dev.tinkeringdao.citta.data.WaitingOnDto
+import dev.tinkeringdao.citta.standalone.OnDeviceModelManager
+import dev.tinkeringdao.citta.standalone.StandaloneRuntimeFactory
+import dev.tinkeringdao.citta.standalone.StandaloneRuntimeRegistry
 import dev.tinkeringdao.citta.theme.CittaThemeId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,6 +58,18 @@ data class ExplorerSandboxResult(
     val summary: String,
     val details: List<String>,
     val isLiveNode: Boolean,
+)
+
+data class StandaloneModelUiItem(
+    val id: String,
+    val stage: String,
+    val displayName: String,
+    val description: String,
+    val totalSizeMb: Int,
+    val installed: Boolean,
+    val selected: Boolean,
+    val downloading: Boolean = false,
+    val progressPct: Int = 0,
 )
 
 data class CittaUiState(
@@ -101,6 +116,13 @@ data class CittaUiState(
     val webhookUrl: String = "",
     val catalogModels: List<CatalogModelDto> = DEFAULT_MODELS,
 
+    // On-Device Standalone Runtime & Model State
+    val nativeStandaloneAvailable: Boolean = StandaloneRuntimeFactory.nativeEnginesAvailable,
+    val standaloneAsrReady: Boolean = false,
+    val standaloneLlmReady: Boolean = false,
+    val allowLlmOnBattery: Boolean = false,
+    val standaloneModels: List<StandaloneModelUiItem> = emptyList(),
+
     // Live Data
     val memories: List<MemoryItemDto> = emptyList(),
     val timelineWindow: String = "6h",
@@ -143,11 +165,15 @@ data class CittaUiState(
 class CittaViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = SecurePrefs(application)
     private val localStore = LocalMemoryStore(application)
+    private val standaloneCoordinator = StandaloneRuntimeRegistry.get(application)
+    private val modelManager = standaloneCoordinator.modelManager
     private val repo = CittaRepository(tlsPinProvider = { prefs.tlsSpkiPin() })
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private var lastNodeVersion: String? = null
     private var lastNodeReleasesUrl: String? = null
     private var lastGithubUpdate: AppUpdateInfo? = null
+    private var activeDownloadingModelId: String? = null
+    private var activeDownloadProgressPct: Int = 0
 
     private val _state = MutableStateFlow(
         CittaUiState(
@@ -159,6 +185,7 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
             lanUrl = prefs.lanUrl(),
             tailscaleUrl = prefs.tailscaleUrl(),
             autoCheckUpdates = prefs.isAutoCheckUpdatesEnabled(),
+            allowLlmOnBattery = prefs.allowLlmOnBattery(),
         )
     )
     val state: StateFlow<CittaUiState> = _state.asStateFlow()
@@ -182,6 +209,14 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        viewModelScope.launch {
+            standaloneCoordinator.dataVersion.collect { version ->
+                if (version > 0L && _state.value.isStandaloneMode) {
+                    refreshAll()
+                }
+            }
+        }
+        refreshStandaloneModelsState()
         viewModelScope.launch(Dispatchers.IO) {
             val pending = runCatching { CustodySpoolStore(getApplication()).countPending() }.getOrDefault(0)
             if (pending > 0) {
@@ -246,9 +281,154 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         val clean = transcript.trim()
         if (clean.isEmpty()) return
         val owner = _state.value.ownerName.ifBlank { "Owner" }
+        viewModelScope.launch {
+            _state.update { it.copy(isBusy = true, bannerMessage = null) }
+            try {
+                standaloneCoordinator.ingestTranscript(
+                    transcript = clean,
+                    ownerName = owner,
+                    source = "phone_standalone",
+                )
+                _state.update { it.copy(isBusy = false, bannerMessage = "Saved note & extracted action items on-device.") }
+                refreshAll()
+            } catch (e: Exception) {
+                _state.update { it.copy(isBusy = false, bannerMessage = "On-device capture failed: ${e.message}") }
+            }
+        }
+    }
+
+    private fun buildStandaloneModelItems(): List<StandaloneModelUiItem> {
+        val selAsr = prefs.selectedStandaloneAsrId()
+        val selLlm = prefs.selectedStandaloneLlmId()
+        return OnDeviceModelManager.CATALOG.map { spec ->
+            val selected = if (spec.stage == "asr") spec.id == selAsr else spec.id == selLlm
+            val downloading = activeDownloadingModelId == spec.id
+            StandaloneModelUiItem(
+                id = spec.id,
+                stage = spec.stage,
+                displayName = spec.displayName,
+                description = spec.description,
+                totalSizeMb = spec.totalSizeMb,
+                installed = modelManager.isInstalled(spec),
+                selected = selected,
+                downloading = downloading,
+                progressPct = if (downloading) activeDownloadProgressPct else 0,
+            )
+        }
+    }
+
+    fun refreshStandaloneModelsState() {
         viewModelScope.launch(Dispatchers.IO) {
-            localStore.addEpisodeWithExtraction(clean, ownerName = owner, source = "phone_standalone")
+            val items = buildStandaloneModelItems()
+            _state.update {
+                it.copy(
+                    standaloneModels = items,
+                    standaloneAsrReady = standaloneCoordinator.isAsrReady,
+                    standaloneLlmReady = standaloneCoordinator.isLlmReady,
+                )
+            }
+        }
+    }
+
+    fun selectStandaloneModel(modelId: String) {
+        val spec = modelManager.findSpec(modelId) ?: return
+        if (spec.stage == "asr") {
+            prefs.saveSelectedStandaloneAsrId(spec.id)
+        } else {
+            prefs.saveSelectedStandaloneLlmId(spec.id)
+        }
+        refreshStandaloneModelsState()
+        _state.update { it.copy(bannerMessage = "Selected on-device model: ${spec.displayName}") }
+    }
+
+    fun downloadStandaloneModel(modelId: String) {
+        val spec = modelManager.findSpec(modelId) ?: return
+        if (activeDownloadingModelId != null) {
+            _state.update { it.copy(bannerMessage = "Wait for the current model download to finish.") }
+            return
+        }
+        activeDownloadingModelId = spec.id
+        activeDownloadProgressPct = 0
+        refreshStandaloneModelsState()
+        viewModelScope.launch {
+            _state.update { it.copy(bannerMessage = "Downloading ${spec.displayName} (SHA-256 verified)...") }
+            val result = modelManager.downloadModel(spec) { pct ->
+                activeDownloadProgressPct = pct
+                _state.update { cur ->
+                    cur.copy(
+                        standaloneModels = cur.standaloneModels.map { item ->
+                            if (item.id == spec.id) item.copy(downloading = true, progressPct = pct) else item
+                        },
+                    )
+                }
+            }
+            activeDownloadingModelId = null
+            activeDownloadProgressPct = 0
+            if (result.isSuccess) {
+                if (spec.stage == "asr") {
+                    prefs.saveSelectedStandaloneAsrId(spec.id)
+                } else {
+                    prefs.saveSelectedStandaloneLlmId(spec.id)
+                }
+                _state.update { it.copy(bannerMessage = "${spec.displayName} installed and verified.") }
+            } else {
+                _state.update {
+                    it.copy(bannerMessage = "Download failed for ${spec.displayName}: ${result.exceptionOrNull()?.message}")
+                }
+            }
+            refreshStandaloneModelsState()
+        }
+    }
+
+    fun deleteStandaloneModel(modelId: String) {
+        val spec = modelManager.findSpec(modelId) ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            modelManager.deleteModel(modelId)
+            refreshStandaloneModelsState()
+            _state.update { it.copy(bannerMessage = "Removed ${spec.displayName} from device storage.") }
+        }
+    }
+
+    fun toggleAllowLlmOnBattery(allowed: Boolean) {
+        prefs.setAllowLlmOnBattery(allowed)
+        _state.update { it.copy(allowLlmOnBattery = allowed) }
+    }
+
+    fun saveStandaloneOwnerName(name: String) {
+        val clean = name.trim().ifBlank { "Owner" }
+        prefs.saveOwnerName(clean)
+        _state.update { it.copy(ownerName = clean, bannerMessage = "Owner name saved: $clean") }
+    }
+
+    fun switchOperatingMode(standalone: Boolean) {
+        if (standalone) {
+            enterStandaloneMode()
+            return
+        }
+        prefs.setStandaloneMode(false)
+        val hasToken = !prefs.readDeviceToken().isNullOrBlank()
+        if (hasToken) {
+            _state.update {
+                it.copy(
+                    isStandaloneMode = false,
+                    isPaired = true,
+                    statusLabel = "Connecting",
+                    bannerMessage = "Switched to Paired Citta Node mode.",
+                )
+            }
             refreshAll()
+        } else {
+            _state.update {
+                it.copy(
+                    isStandaloneMode = false,
+                    isPaired = false,
+                    isConnected = false,
+                    statusLabel = "Unpaired",
+                    showOnboarding = true,
+                    onboardingStep = 0,
+                    bannerMessage = "Pair a Citta Node to use Companion mode.",
+                )
+            }
         }
     }
 
@@ -456,11 +636,6 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportEpisode(episodeId: String, format: String = "pdf", include: String = "both") {
-        val token = prefs.readDeviceToken()
-        if (token.isNullOrBlank()) {
-            _state.update { it.copy(bannerMessage = "Pair a Citta Node first to export episodes.") }
-            return
-        }
         val cur = _state.value
         val safeFmt = if (format in setOf("pdf", "md", "txt")) format else "pdf"
         val safeInc = if (include in setOf("both", "summary", "transcript")) include else "both"
@@ -468,6 +643,50 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
             "pdf" -> "application/pdf"
             "txt" -> "text/plain"
             else -> "text/markdown"
+        }
+
+        if (cur.isStandaloneMode) {
+            viewModelScope.launch {
+                _state.update { it.copy(isBusy = true, bannerMessage = null) }
+                try {
+                    val exported = withContext(Dispatchers.IO) {
+                        localStore.exportEpisodeBytes(episodeId, format = safeFmt, include = safeInc)
+                    } ?: throw IllegalStateException("Episode not found on device")
+                    val (bytes, mime, filename) = exported
+                    val app = getApplication<Application>()
+                    val outFile = withContext(Dispatchers.IO) {
+                        val exportDir = File(app.cacheDir, "exports").apply { mkdirs() }
+                        val candidate = File(exportDir, filename)
+                        require(candidate.canonicalFile.parentFile == exportDir.canonicalFile) {
+                            "Invalid export filename"
+                        }
+                        candidate.writeBytes(bytes)
+                        candidate
+                    }
+                    val uri = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", outFile)
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = mime
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        putExtra(Intent.EXTRA_SUBJECT, filename)
+                        clipData = ClipData.newRawUri(filename, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(shareIntent, "Share Citta export").apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    app.startActivity(chooser)
+                    _state.update { it.copy(isBusy = false, bannerMessage = "Exported $filename (100% offline)") }
+                } catch (e: Exception) {
+                    _state.update { it.copy(isBusy = false, bannerMessage = "Offline export failed: ${e.message}") }
+                }
+            }
+            return
+        }
+
+        val token = prefs.readDeviceToken()
+        if (token.isNullOrBlank()) {
+            _state.update { it.copy(bannerMessage = "Pair a Citta Node or switch to Standalone Mode to export episodes.") }
+            return
         }
         viewModelScope.launch {
             _state.update { it.copy(isBusy = true, bannerMessage = null) }
@@ -522,10 +741,12 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         val cur = _state.value
         if (cur.isStandaloneMode) {
             viewModelScope.launch(Dispatchers.IO) {
-                val memories = localStore.listMemories(limit = 100)
+                val memories = localStore.listMemoriesForWindow(cur.timelineWindow, limit = 100)
+                val (buckets, gaps) = localStore.computeTimelineSummary(cur.timelineWindow)
                 val episodes = localStore.listEpisodes(limit = 20)
                 val todos = localStore.listTodos()
                 val waiting = localStore.listWaitingOn()
+                val models = buildStandaloneModelItems()
                 _state.update {
                     it.copy(
                         isBusy = false,
@@ -533,9 +754,14 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                         statusLabel = "On-Device",
                         activeEndpoint = "Local SQLite (On-Device)",
                         memories = memories,
+                        memoryBuckets = buckets,
+                        memoryGaps = gaps,
                         episodes = episodes,
                         todos = todos,
                         waitingOn = waiting,
+                        standaloneModels = models,
+                        standaloneAsrReady = standaloneCoordinator.isAsrReady,
+                        standaloneLlmReady = standaloneCoordinator.isLlmReady,
                     )
                 }
             }
@@ -681,10 +907,10 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { app.startService(intent) }
         _state.update {
             it.copy(
-                bannerMessage = if (cur.isPaired) {
-                    "SD card ring catch-up started."
-                } else {
-                    "Draining Omi SD card to local phone spool (pair a Citta Node anytime to upload)."
+                bannerMessage = when {
+                    cur.isStandaloneMode -> "Draining Omi SD card to local on-device pipeline."
+                    cur.isPaired -> "SD card ring catch-up started."
+                    else -> "Draining Omi SD card to local phone spool (pair a Citta Node anytime to upload)."
                 },
             )
         }
@@ -711,8 +937,8 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
         val cur = _state.value
         _state.update { it.copy(askQuery = q) }
         if (cur.isStandaloneMode) {
-            viewModelScope.launch(Dispatchers.IO) {
-                val answer = localStore.askLocal(q)
+            viewModelScope.launch {
+                val answer = standaloneCoordinator.ask(q)
                 _state.update { it.copy(askAnswer = answer) }
             }
             return
@@ -765,6 +991,33 @@ class CittaViewModel(application: Application) : AndroidViewModel(application) {
                 refreshAll()
             } catch (e: Exception) {
                 _state.update { it.copy(bannerMessage = "Todo update failed: ${e.message}") }
+            }
+        }
+    }
+
+    fun dismissTodo(todo: TodoItemDto) {
+        val cur = _state.value
+        if (cur.isStandaloneMode) {
+            viewModelScope.launch(Dispatchers.IO) {
+                localStore.updateTodoStatus(todo.id, "dismissed")
+                _state.update { it.copy(bannerMessage = "Todo dismissed and suppressed for future captures.") }
+                refreshAll()
+            }
+            return
+        }
+        val token = prefs.readDeviceToken() ?: return
+        viewModelScope.launch {
+            try {
+                repo.patchJson(
+                    cur.lanUrl,
+                    cur.tailscaleUrl,
+                    token,
+                    "/v1/todos/${todo.id}",
+                    buildJsonObject { put("status", "dismissed") },
+                )
+                refreshAll()
+            } catch (e: Exception) {
+                _state.update { it.copy(bannerMessage = "Dismiss failed: ${e.message}") }
             }
         }
     }

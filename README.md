@@ -181,7 +181,10 @@ Citta targets **Omi Consumer Version 1 (CV1, nRF5340-CLAA)** — the MIT-license
   <img src="assets/readme/citta-app-themes.png" alt="Citta Android Companion across OLED Matte, Pale Blue, Gruvbox, and Paper Light themes" width="100%" />
 </p>
 
-Native Jetpack Compose companion (`dev.tinkeringdao.citta`, Android 12+, R8-minified signed release APKs) with **5 quiet 1dp themes** (*OLED Matte · Pale Blue · Pale Green · Gruvbox · Paper Light*) and a reduced-motion-aware vector mark:
+Native Jetpack Compose Android app (`dev.tinkeringdao.citta`, Android 12+, R8-minified signed release APKs) available in **two signed release builds** with **5 quiet 1dp themes** (*OLED Matte · Pale Blue · Pale Green · Gruvbox · Paper Light*) and a reduced-motion-aware vector mark:
+
+- **`citta-v1.5.0-standalone-arm64.apk` (Standalone Phone Mode — zero PC, zero Docker, airplane-mode capable):** Bundles `sherpa-onnx` (`Silero VAD` + `Parakeet-TDT-0.6B-v3` / `IndicConformer`) and `llama.cpp` (`Gemma 3 1B` / `Gemma 4 E2B` with JSON-schema grammar) on-device, plus WAL SQLite FTS5 storage, claim verification, spoken prompt-injection quarantine, dismissed-todo suppression, and 100% offline `PDF`/`Markdown`/`TXT` episode exports.
+- **`citta-v1.5.0.apk` (Thin Companion — ~2.2 MB pure Kotlin, zero native AI `.so` blobs):** Connects over LAN or Tailscale HTTPS to your self-hosted Docker Citta Node while keeping the same 3-tier Omi CV1 BLE + SD ring custody and offline Explorer.
 
 | Tab | Shipped Android UI Capabilities |
 | :--- | :--- |
@@ -239,9 +242,13 @@ Not currently. Citta targets **Omi CV1 (`FW >= 3.0.20`)** with an Android 12+ co
 docker compose up -d
 docker compose logs citta-gateway | grep -A 35 "PAIRING QR"
 
-# 2. Install a signed release APK from GitHub Releases, or build from source
-cd android_app && ./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+# 2. Install a signed release APK from GitHub Releases:
+#    - Phone-only (zero server): citta-v1.5.0-standalone-arm64.apk
+#    - Self-hosted Docker companion (~2.2 MB): citta-v1.5.0.apk
+#    Or build from source:
+./scripts/fetch_standalone_native_deps.sh
+cd android_app && ./gradlew assembleCompanionDebug assembleStandaloneDebug
+adb install -r app/build/outputs/apk/standalone/debug/app-standalone-debug.apk
 ```
 
 <details>
@@ -255,8 +262,8 @@ uv run pytest -v && ./scripts/run_evals.sh && uv run python scripts/run_ci_score
 # Optional: benchmark local Ollama / llama.cpp weights via telemetry-disabled Promptfoo
 ./scripts/run_evals.sh --live
 
-# Android Kotlin unit tests (protocol, DFU, MagicDNS, client integrity & SPKI pinning)
-cd android_app && ./gradlew testDebugUnitTest
+# Android Kotlin unit + Robolectric E2E tests (companion + standalone + llama.cpp)
+cd android_app && ./gradlew :lib-llama-android:testDebugUnitTest testCompanionDebugUnitTest testStandaloneDebugUnitTest
 ```
 
 </details>

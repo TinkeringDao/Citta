@@ -39,6 +39,8 @@ import dev.tinkeringdao.citta.proto.OmiProtocolCore
 import dev.tinkeringdao.citta.proto.PacketAssembler
 import dev.tinkeringdao.citta.proto.RingInfo
 import dev.tinkeringdao.citta.proto.RingStreamReassembler
+import dev.tinkeringdao.citta.standalone.StandalonePipelineCoordinator
+import dev.tinkeringdao.citta.standalone.StandaloneRuntimeRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -123,9 +125,15 @@ class OmiRelayService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var prefs: SecurePrefs
     private lateinit var spoolStore: CustodySpoolStore
+    private lateinit var standaloneCoordinator: StandalonePipelineCoordinator
     private val repo = CittaRepository(
         tlsPinProvider = { if (::prefs.isInitialized) prefs.tlsSpkiPin() else "" },
     )
+
+    private val standaloneBufLock = Any()
+    private val standaloneOpusBuf = ArrayList<ByteArray>(256)
+    @Volatile
+    private var lastStandaloneFrameMs: Long = 0L
 
     private var supervisorJob: Job? = null
     private var gatt: BluetoothGatt? = null
@@ -164,6 +172,7 @@ class OmiRelayService : Service() {
         TailscaleMagicDns.bindContext(applicationContext)
         prefs = SecurePrefs(applicationContext)
         spoolStore = CustodySpoolStore(applicationContext)
+        standaloneCoordinator = StandaloneRuntimeRegistry.get(applicationContext)
         ensureNotificationChannel()
         OmiRelayStateHolder.update { it.copy(spooledBatches = spoolStore.countPending()) }
     }
@@ -347,18 +356,44 @@ class OmiRelayService : Service() {
                     break
                 }
 
+                val standalone = prefs.isStandaloneMode()
                 val lanUrl = prefs.lanUrl()
                 val tailscaleUrl = prefs.tailscaleUrl()
                 val token = prefs.readDeviceToken().orEmpty()
-                val reachable = if (token.isNotBlank()) {
+                val reachable = if (!standalone && token.isNotBlank()) {
                     repo.probeReachableEndpoint(lanUrl, tailscaleUrl)
                 } else {
                     null
                 }
-                val route = reachable?.second ?: if (token.isBlank()) "Unpaired" else "Offline"
+                val route = when {
+                    standalone -> "On-Device"
+                    reachable != null -> reachable.second
+                    token.isBlank() -> "Unpaired"
+                    else -> "Offline"
+                }
 
-                // Flush offline spooled 444-byte SD batches whenever the paired Citta Node is reachable
-                if (reachable != null && spoolStore.countPending() > 0) {
+                // Flush live standalone Opus utterance buffer after >= 2.5s silence
+                if (standalone && lastStandaloneFrameMs > 0L &&
+                    (System.currentTimeMillis() - lastStandaloneFrameMs) >= 2_500L
+                ) {
+                    val hasBuffered = synchronized(standaloneBufLock) { standaloneOpusBuf.isNotEmpty() }
+                    if (hasBuffered) {
+                        flushStandaloneAudioBuffer("silence")
+                    }
+                }
+
+                // Flush offline spooled 444-byte SD batches locally (standalone) or to paired Citta Node
+                if (standalone && spoolStore.countPending() > 0) {
+                    val processed = flushSpooledBatchesStandalone()
+                    if (processed > 0) {
+                        OmiRelayStateHolder.update {
+                            it.copy(
+                                spooledBatches = spoolStore.countPending(),
+                                statusNote = "Transcribed $processed SD batch(es) on-device",
+                            )
+                        }
+                    }
+                } else if (!standalone && reachable != null && spoolStore.countPending() > 0) {
                     val flushed = flushAllSpooledBatches(lanUrl, tailscaleUrl, token)
                     if (flushed > 0) {
                         OmiRelayStateHolder.update {
@@ -396,10 +431,10 @@ class OmiRelayService : Service() {
                 if (!curState.bleConnected && gatt == null && !isScanning) {
                     scanAndConnect(prefs.pairedOmiMac())
                 } else if (curState.bleConnected && gatt != null) {
-                    if (reachable != null && !wsConnected && !wsConnecting) {
+                    if (!standalone && reachable != null && !wsConnected && !wsConnecting) {
                         openLiveWebSocket()
                     }
-                    if (wsConnected) {
+                    if (!standalone && wsConnected) {
                         sendTelemetryOverWs()
                     }
                     if (tick % 3 == 0 && !ringDrainInFlight) {
@@ -437,6 +472,9 @@ class OmiRelayService : Service() {
 
     private fun disconnectGatt(reason: String) {
         stopBleScan()
+        if (prefs.isStandaloneMode()) {
+            flushStandaloneAudioBuffer("disconnect")
+        }
         if (wsConnected) {
             runCatching { liveWs?.send("""{"action":"flush"}""") }
         }
@@ -579,6 +617,9 @@ class OmiRelayService : Service() {
             } else {
                 pendingGattOp?.complete(false)
                 pendingReadValue?.complete(null)
+                if (prefs.isStandaloneMode()) {
+                    flushStandaloneAudioBuffer("ble_disconnect")
+                }
                 runCatching { g.close() }
                 if (gatt === g) gatt = null
                 wsConnected = false
@@ -692,12 +733,18 @@ class OmiRelayService : Service() {
         enableNotifications(g, OmiProtocolCore.SETTINGS_SERVICE_UUID, OmiProtocolCore.CHARGING_STATE_UUID)
         enableNotifications(g, OmiProtocolCore.AUDIO_SERVICE_UUID, OmiProtocolCore.AUDIO_DATA_STREAM_UUID)
 
-        // 4. Open live WebSocket to paired Citta Node & query Gen-3 SD NAND Ring Custody status
-        openLiveWebSocket()
+        // 4. Open live WebSocket to paired Citta Node (companion mode) & query Gen-3 SD NAND Ring Custody status
+        if (!prefs.isStandaloneMode()) {
+            openLiveWebSocket()
+        }
         if (OmiProtocolCore.isRingCustodySupported(OmiRelayStateHolder.state.value.firmwareRev)) {
             queryRingInfo(g)
         }
-        OmiRelayStateHolder.update { it.copy(statusNote = "Connected & streaming") }
+        OmiRelayStateHolder.update {
+            it.copy(
+                statusNote = if (prefs.isStandaloneMode()) "Connected (On-Device)" else "Connected & streaming",
+            )
+        }
 
         val st = OmiRelayStateHolder.state.value
         if (st.ringUnreadRecords > 0L && OmiProtocolCore.isRingCustodySupported(st.firmwareRev)) {
@@ -708,12 +755,26 @@ class OmiRelayService : Service() {
     private fun handleNotification(uuid: UUID, raw: ByteArray) {
         when (uuid) {
             OmiProtocolCore.AUDIO_DATA_STREAM_UUID -> {
-                if (wsConnected && raw.size > 3) {
+                val standalone = prefs.isStandaloneMode()
+                if (!standalone && wsConnected && raw.size > 3) {
                     liveWs?.send(raw.toByteString())
                 }
                 val frame = audioAssembler.pushNotification(raw)
                 if (frame != null && frame.isNotEmpty()) {
                     OmiRelayStateHolder.update { it.copy(liveFramesRelayed = it.liveFramesRelayed + 1L) }
+                    if (standalone) {
+                        var shouldFlush = false
+                        synchronized(standaloneBufLock) {
+                            standaloneOpusBuf.add(frame)
+                            lastStandaloneFrameMs = System.currentTimeMillis()
+                            if (standaloneOpusBuf.size >= 1000) {
+                                shouldFlush = true
+                            }
+                        }
+                        if (shouldFlush) {
+                            flushStandaloneAudioBuffer("max_frames")
+                        }
+                    }
                 }
             }
 
@@ -730,7 +791,11 @@ class OmiRelayService : Service() {
             OmiProtocolCore.BUTTON_TRIGGER_UUID -> {
                 val code = OmiProtocolCore.parseButtonEventCode(raw) ?: return
                 scope.launch {
-                    if (wsConnected) {
+                    if (prefs.isStandaloneMode()) {
+                        if (code == 1 || code == 2) {
+                            flushStandaloneAudioBuffer("button_tap")
+                        }
+                    } else if (wsConnected) {
                         val ts = System.currentTimeMillis()
                         liveWs?.send("""{"type":"button_event","event_code":$code,"timestamp_ms":$ts}""")
                         if (code == 1 || code == 2) {
@@ -995,10 +1060,15 @@ class OmiRelayService : Service() {
                     }
                     if (drainedBatchesSinceFlush >= 5) {
                         drainedBatchesSinceFlush = 0
-                        val token = prefs.readDeviceToken().orEmpty()
-                        if (token.isNotBlank()) {
-                            flushAllSpooledBatches(prefs.lanUrl(), prefs.tailscaleUrl(), token)
+                        if (prefs.isStandaloneMode()) {
+                            flushSpooledBatchesStandalone()
                             OmiRelayStateHolder.update { it.copy(spooledBatches = spoolStore.countPending()) }
+                        } else {
+                            val token = prefs.readDeviceToken().orEmpty()
+                            if (token.isNotBlank()) {
+                                flushAllSpooledBatches(prefs.lanUrl(), prefs.tailscaleUrl(), token)
+                                OmiRelayStateHolder.update { it.copy(spooledBatches = spoolStore.countPending()) }
+                            }
                         }
                     }
                 } else if (badAck || doneStatus == 10 || doneStatus == 251) {
@@ -1020,28 +1090,86 @@ class OmiRelayService : Service() {
                 delay(60)
             }
 
-            val token = prefs.readDeviceToken().orEmpty()
-            val uploaded = if (token.isNotBlank()) {
-                flushAllSpooledBatches(prefs.lanUrl(), prefs.tailscaleUrl(), token)
+            if (prefs.isStandaloneMode()) {
+                val processed = flushSpooledBatchesStandalone()
+                val pending = spoolStore.countPending()
+                OmiRelayStateHolder.update {
+                    it.copy(
+                        spooledBatches = pending,
+                        statusNote = when {
+                            processed > 0 -> "Transcribed $processed SD batch(es) on-device"
+                            pending > 0 -> "Saved $pending SD batch(es) locally — install an ASR model in Models tab"
+                            else -> "SD ring caught up (On-Device)"
+                        },
+                    )
+                }
             } else {
-                0
-            }
-            val pending = spoolStore.countPending()
-            OmiRelayStateHolder.update {
-                it.copy(
-                    spooledBatches = pending,
-                    statusNote = when {
-                        uploaded > 0 -> "Synced $uploaded SD batch(es) to Citta Node"
-                        pending > 0 -> "Saved $pending SD batch(es) locally until node reachable"
-                        else -> "SD ring caught up"
-                    },
-                )
+                val token = prefs.readDeviceToken().orEmpty()
+                val uploaded = if (token.isNotBlank()) {
+                    flushAllSpooledBatches(prefs.lanUrl(), prefs.tailscaleUrl(), token)
+                } else {
+                    0
+                }
+                val pending = spoolStore.countPending()
+                OmiRelayStateHolder.update {
+                    it.copy(
+                        spooledBatches = pending,
+                        statusNote = when {
+                            uploaded > 0 -> "Synced $uploaded SD batch(es) to Citta Node"
+                            pending > 0 -> "Saved $pending SD batch(es) locally until node reachable"
+                            else -> "SD ring caught up"
+                        },
+                    )
+                }
             }
         } finally {
             runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
             ringDrainInFlight = false
             OmiRelayStateHolder.update { it.copy(ringSyncActive = false) }
         }
+    }
+
+    private fun flushStandaloneAudioBuffer(reason: String) {
+        val frames: List<ByteArray> = synchronized(standaloneBufLock) {
+            if (standaloneOpusBuf.isEmpty()) return
+            val copy = ArrayList(standaloneOpusBuf)
+            standaloneOpusBuf.clear()
+            lastStandaloneFrameMs = 0L
+            copy
+        }
+        scope.launch {
+            val ep = standaloneCoordinator.ingestOpusFrames(
+                opusFrames = frames,
+                source = "omi_ble_standalone",
+            )
+            if (ep != null) {
+                OmiRelayStateHolder.update {
+                    it.copy(statusNote = "Saved on-device utterance ($reason)")
+                }
+            }
+        }
+    }
+
+    private suspend fun flushSpooledBatchesStandalone(): Int {
+        var processed = 0
+        while (true) {
+            val pending = spoolStore.listPending(limit = 5)
+            if (pending.isEmpty()) break
+            var anyProcessed = false
+            for (batch in pending) {
+                val ok = standaloneCoordinator.processSpooledRingBatch(batch)
+                if (ok) {
+                    spoolStore.deleteBatch(batch.spoolId)
+                    processed++
+                    anyProcessed = true
+                } else {
+                    // ASR model unavailable or decode failed — preserve raw audio safely in SQLite spool
+                    return processed
+                }
+            }
+            if (!anyProcessed) break
+        }
+        return processed
     }
 
     private suspend fun flushAllSpooledBatches(
